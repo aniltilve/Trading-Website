@@ -4,3 +4,4 @@ numpy
 requests
 plotly
 coinmetrics-api-client
+yfinance

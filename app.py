@@ -1,7 +1,8 @@
-"""Crypto LTCG Max Returns — Standalone Streamlit App."""
+"""Crypto & Stock LTCG Max Returns — Standalone Streamlit App."""
 
 from __future__ import annotations
 
+import re
 from datetime import date
 
 import pandas as pd
@@ -14,9 +15,14 @@ from ltcg_engine import (
     fetch_all_prices,
     get_eligible_community_assets,
 )
+from stock_engine import (
+    TOP_LARGE_CAP,
+    fetch_all_stock_prices,
+    get_sp500_universe,
+)
 
 st.set_page_config(
-    page_title="Crypto LTCG Max Returns — CoinMetrics Scanner",
+    page_title="Crypto & Stock LTCG Max Returns — Scanner",
     page_icon="📅",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -39,41 +45,52 @@ st.markdown(
 
 
 @st.cache_data(ttl=86400, show_spinner="Discovering CoinMetrics Community assets...")
-def cached_eligible_assets() -> dict[str, str]:
-    return get_eligible_community_assets(min_samples=2)
+def cached_eligible_assets(min_samples: int = 2) -> dict[str, str]:
+    return get_eligible_community_assets(min_samples=min_samples)
 
 
-@st.cache_resource(ttl=21600)
-def _shared_price_store() -> dict:
-    return {}
-
-
+@st.cache_data(ttl=21600, show_spinner=False)
 def load_prices_with_progress(asset_tuple: tuple[str, ...]) -> dict[str, pd.DataFrame]:
-    store = _shared_price_store()
-    if store.get("assets") == asset_tuple and store.get("prices") is not None:
-        return store["prices"]
+    prog = st.progress(0, text="Fetching CoinMetrics batches: 0 / ?...")
 
-    total_batches = max((len(asset_tuple) + 24) // 25, 1)
-    bar = st.progress(0.0, text=f"Fetching CoinMetrics batches: 0 / {total_batches}...")
+    def _on_progress(completed: int, total: int) -> None:
+        pct = int(completed * 100 / max(total, 1))
+        prog.progress(pct, text=f"Fetching CoinMetrics batches: {completed} / {total}...")
 
-    def _on_progress(done: int, total: int) -> None:
-        pct = min(max(done / max(total, 1), 0.0), 1.0)
-        bar.progress(pct, text=f"Fetching CoinMetrics batches: {done} / {total}...")
-
-    prices_map = fetch_all_prices(list(asset_tuple), progress_cb=_on_progress)
-    bar.empty()
-    store["assets"] = asset_tuple
-    store["prices"] = prices_map
-    return prices_map
+    data = fetch_all_prices(list(asset_tuple), progress_cb=_on_progress)
+    prog.empty()
+    return data
 
 
-@st.cache_data(ttl=21600, show_spinner="Computing optimal LTCG dates...")
+@st.cache_data(ttl=86400, show_spinner="Loading S&P 500 & ETF universe...")
+def cached_sp500_universe() -> dict[str, str]:
+    return get_sp500_universe()
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
+def load_stock_prices_with_progress(
+    ticker_tuple: tuple[str, ...],
+) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
+    prog = st.progress(0, text="Fetching stock histories (yfinance + Stooq/Yahoo v8)...")
+
+    def _on_progress(completed: int, total: int, msg: str) -> None:
+        pct = int(completed * 100 / max(total, 1))
+        prog.progress(pct, text=f"Fetching stocks ({completed}/{total}): {msg}")
+
+    data, counts = fetch_all_stock_prices(list(ticker_tuple), progress_cb=_on_progress)
+    prog.empty()
+    return data, counts
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
 def cached_summary_table(
-    _assets_map: dict[str, str],
-    _prices_map: dict[str, pd.DataFrame],
+    asset_class: str,
+    universe_key: str,
     ltcg_tax_rate: float,
     min_samples: int,
     ref_date_iso: str,
+    _assets_map: dict[str, str],
+    _prices_map: dict[str, pd.DataFrame],
 ) -> pd.DataFrame:
     return build_summary_table(
         assets_map=_assets_map,
@@ -85,8 +102,30 @@ def cached_summary_table(
 
 
 with st.sidebar:
+    asset_class = st.radio("Asset Class", ["Crypto", "Stocks"], index=0, horizontal=True)
+
+    stock_universe = "Top 100 Large Cap & ETFs"
+    custom_tickers_raw = ""
+    if asset_class == "Stocks":
+        stock_universe = st.selectbox(
+            "Stock Universe",
+            ["Top 100 Large Cap & ETFs", "Full S&P 500 + ETFs (~515)"],
+            index=0,
+        )
+        custom_tickers_raw = st.text_input(
+            "Add Custom Tickers",
+            placeholder="e.g. RIVN, SOFI, ARM",
+            help="Comma or space separated US stock/ETF tickers to include in the scan.",
+        )
+
+    st.divider()
     st.markdown("## Strategy Parameters")
-    ltcg_tax_pct = st.selectbox("IRS LTCG Tax Bracket", options=[0, 15, 20], index=1, format_func=lambda x: f"{x}%")
+    ltcg_tax_pct = st.selectbox(
+        "IRS LTCG Tax Bracket",
+        options=[0, 15, 20],
+        index=1,
+        format_func=lambda x: f"{x}%",
+    )
     ltcg_tax_rate = ltcg_tax_pct / 100.0
 
     min_samples = st.slider(
@@ -119,32 +158,67 @@ with st.sidebar:
     ascending = sort_dir.startswith("Min")
 
     st.divider()
-    if st.button("Refresh CoinMetrics Data", use_container_width=True):
+    if st.button(f"Refresh {asset_class} Data", use_container_width=True):
         st.cache_data.clear()
-        st.cache_resource.clear()
         st.rerun()
 
 today = date.today()
-st.title("Crypto LTCG Optimal Buy & Sell Date Scanner")
-st.caption(
-    f"All eligible CoinMetrics Community API crypto assets · Minimum-hold IRS LTCG (+1 year + 1 day) · "
-    f"Tax rate: {ltcg_tax_pct}% · Reference date: {today.isoformat()}"
-)
+st.title("Crypto & Stock LTCG Optimal Buy & Sell Date Scanner")
 
-assets_map = cached_eligible_assets()
-if not assets_map:
-    st.error("No eligible CoinMetrics Community assets were returned. Please try again.")
-    st.stop()
+if asset_class == "Crypto":
+    assets_map = cached_eligible_assets(min_samples=2)
+    if not assets_map:
+        st.error("No eligible CoinMetrics Community assets were returned. Please try again.")
+        st.stop()
 
-asset_list = tuple(assets_map.keys())
-prices_map = load_prices_with_progress(asset_list)
+    asset_list = tuple(assets_map.keys())
+    universe_key = "coinmetrics"
+    prices_map = load_prices_with_progress(asset_list)
+    caption_text = (
+        f"All eligible CoinMetrics Community API crypto assets · Minimum-hold IRS LTCG (+1 year + 1 day) · "
+        f"Tax rate: {ltcg_tax_pct}% · Reference date: {today.isoformat()}"
+    )
+else:
+    if stock_universe.startswith("Full S&P 500"):
+        assets_map = dict(cached_sp500_universe())
+    else:
+        assets_map = dict(sorted(TOP_LARGE_CAP.items(), key=lambda kv: kv[0]))
+
+    custom_syms = [
+        t.strip().upper().replace(".", "-")
+        for t in re.split(r"[\s,;]+", custom_tickers_raw.strip())
+        if t.strip()
+    ]
+    for sym in custom_syms:
+        assets_map.setdefault(sym, sym)
+
+    if not assets_map:
+        st.error("No stock tickers available. Please check the universe or custom tickers.")
+        st.stop()
+
+    asset_list = tuple(sorted(assets_map.keys()))
+    universe_key = f"{stock_universe}|{','.join(asset_list)}"
+    prices_map, source_counts = load_stock_prices_with_progress(asset_list)
+    src_breakdown = (
+        f"yfinance: {source_counts.get('yfinance', 0)}, "
+        f"Stooq: {source_counts.get('stooq', 0)}, "
+        f"Yahoo v8: {source_counts.get('yahoo_v8', 0)}"
+    )
+    caption_text = (
+        f"{stock_universe} ({len(assets_map)} tickers) · Minimum-hold IRS LTCG (+1 year + 1 day) · "
+        f"Tax rate: {ltcg_tax_pct}% · Reference date: {today.isoformat()} · Sources ({src_breakdown})"
+    )
+
+st.caption(caption_text)
 
 df_all = cached_summary_table(
-    _assets_map=assets_map,
-    _prices_map=prices_map,
+    asset_class=asset_class,
+    universe_key=universe_key,
     ltcg_tax_rate=ltcg_tax_rate,
     min_samples=min_samples,
     ref_date_iso=today.isoformat(),
+    _assets_map=assets_map,
+    _prices_map=prices_map,
 )
 
 if df_all.empty:
@@ -160,12 +234,22 @@ k2.metric("Soonest Optimal Buy", f"{soonest['Asset']} ({soonest['Next Buy Date']
 k3.metric("Highest Avg After-Tax Return", f"{top_ret['Asset']} ({top_ret['Avg After-Tax Return (%)']:+,.1f}%)", f"Buy {top_ret['Buy Day (MM-DD)']}")
 k4.metric("Median Avg Return (All)", f"{df_all['Avg After-Tax Return (%)'].median():+,.1f}%")
 
-search_q = st.text_input("Search Asset or Name", placeholder="e.g. BTC, Solana, ETH, DOGE...").strip().lower()
+search_placeholder = (
+    "e.g. BTC, Solana, ETH, DOGE..."
+    if asset_class == "Crypto"
+    else "e.g. AAPL, NVDA, SPY, Apple..."
+)
+search_q = st.text_input("Search Asset or Name", placeholder=search_placeholder).strip().lower()
 
 with st.expander("Min / Max Column Range Filters (Dates & Numbers)", expanded=False):
     f1, f2, f3 = st.columns(3)
     min_days, max_days = int(df_all["Days Until Buy"].min()), int(df_all["Days Until Buy"].max())
-    days_range = f1.slider("Days Until Buy Date", min_value=min_days, max_value=max(max_days, min_days + 1), value=(min_days, max_days))
+    days_range = f1.slider(
+        "Days Until Buy Date",
+        min_value=min_days,
+        max_value=max(max_days, min_days + 1),
+        value=(min_days, max_days),
+    )
 
     min_buy_dt, max_buy_dt = df_all["Next Buy Date"].min(), df_all["Next Buy Date"].max()
     buy_dt_range = f2.date_input("Next Buy Date Range", value=(min_buy_dt, max_buy_dt), min_value=min_buy_dt, max_value=max_buy_dt)
@@ -175,20 +259,37 @@ with st.expander("Min / Max Column Range Filters (Dates & Numbers)", expanded=Fa
 
     f4, f5, f6 = st.columns(3)
     ret_lo, ret_hi = float(df_all["Avg After-Tax Return (%)"].min()), float(df_all["Avg After-Tax Return (%)"].max())
-    avg_ret_range = f4.slider("Avg After-Tax Return (%)", min_value=float(round(ret_lo - 1.0, 1)), max_value=float(round(ret_hi + 1.0, 1)), value=(float(round(ret_lo - 1.0, 1)), float(round(ret_hi + 1.0, 1))))
+    avg_ret_range = f4.slider(
+        "Avg After-Tax Return (%)",
+        min_value=float(round(ret_lo - 1.0, 1)),
+        max_value=float(round(ret_hi + 1.0, 1)),
+        value=(float(round(ret_lo - 1.0, 1)), float(round(ret_hi + 1.0, 1))),
+    )
     win_range = f5.slider("Win Rate (%)", min_value=0.0, max_value=100.0, value=(0.0, 100.0))
     cyc_lo, cyc_hi = int(df_all["Cycles Tested (Yrs)"].min()), int(df_all["Cycles Tested (Yrs)"].max())
-    cyc_range = f6.slider("Historical Cycles Tested (Yrs)", min_value=cyc_lo, max_value=max(cyc_hi, cyc_lo + 1), value=(cyc_lo, cyc_hi))
+    cyc_range = f6.slider(
+        "Historical Cycles Tested (Yrs)",
+        min_value=cyc_lo,
+        max_value=max(cyc_hi, cyc_lo + 1),
+        value=(cyc_lo, cyc_hi),
+    )
 
 filtered = df_all.copy()
 if search_q:
-    filtered = filtered[filtered["Asset"].str.lower().str.contains(search_q, na=False) | filtered["Name"].str.lower().str.contains(search_q, na=False)]
+    filtered = filtered[
+        filtered["Asset"].str.lower().str.contains(search_q, na=False)
+        | filtered["Name"].str.lower().str.contains(search_q, na=False)
+    ]
 
 filtered = filtered[
-    (filtered["Days Until Buy"] >= days_range[0]) & (filtered["Days Until Buy"] <= days_range[1])
-    & (filtered["Avg After-Tax Return (%)"] >= avg_ret_range[0]) & (filtered["Avg After-Tax Return (%)"] <= avg_ret_range[1])
-    & (filtered["Win Rate (%)"] >= win_range[0]) & (filtered["Win Rate (%)"] <= win_range[1])
-    & (filtered["Cycles Tested (Yrs)"] >= cyc_range[0]) & (filtered["Cycles Tested (Yrs)"] <= cyc_range[1])
+    (filtered["Days Until Buy"] >= days_range[0])
+    & (filtered["Days Until Buy"] <= days_range[1])
+    & (filtered["Avg After-Tax Return (%)"] >= avg_ret_range[0])
+    & (filtered["Avg After-Tax Return (%)"] <= avg_ret_range[1])
+    & (filtered["Win Rate (%)"] >= win_range[0])
+    & (filtered["Win Rate (%)"] <= win_range[1])
+    & (filtered["Cycles Tested (Yrs)"] >= cyc_range[0])
+    & (filtered["Cycles Tested (Yrs)"] <= cyc_range[1])
 ]
 if isinstance(buy_dt_range, tuple) and len(buy_dt_range) == 2:
     filtered = filtered[(filtered["Next Buy Date"] >= buy_dt_range[0]) & (filtered["Next Buy Date"] <= buy_dt_range[1])]
@@ -224,21 +325,37 @@ st.dataframe(
     },
 )
 
+csv_prefix = "crypto" if asset_class == "Crypto" else "stocks"
 st.download_button(
     "Download Table as CSV",
     data=filtered.to_csv(index=False).encode("utf-8"),
-    file_name=f"crypto_ltcg_optimal_dates_{today.isoformat()}.csv",
+    file_name=f"{csv_prefix}_ltcg_optimal_dates_{today.isoformat()}.csv",
     mime="text/csv",
 )
 
 if not filtered.empty:
     st.divider()
     st.markdown("### Calendar Return Drill-Down (All 365 Buy Days)")
-    selected_asset = st.selectbox("Inspect full calendar return profile for:", options=filtered["Asset"].tolist(), format_func=lambda s: f"{s} — {assets_map.get(s, s)}")
-    best_row, all_days_df = analyze_ltcg_by_day(prices_map[selected_asset], ltcg_tax_rate=ltcg_tax_rate, min_samples=min_samples)
+    selected_asset = st.selectbox(
+        "Inspect full calendar return profile for:",
+        options=filtered["Asset"].tolist(),
+        format_func=lambda s: f"{s} — {assets_map.get(s, s)}",
+    )
+    best_row, all_days_df = analyze_ltcg_by_day(
+        prices_map[selected_asset],
+        ltcg_tax_rate=ltcg_tax_rate,
+        min_samples=min_samples,
+    )
     if not all_days_df.empty:
         colors = ["#00C896" if d == best_row["buy_day"] else "#2962FF" for d in all_days_df["buy_day"]]
-        fig = go.Figure(go.Bar(x=all_days_df["buy_day"], y=all_days_df["avg_after_tax_return_pct"], marker_color=colors, hovertemplate="Buy %{x} -> Avg After-Tax Return: %{y:.2f}%<extra></extra>"))
+        fig = go.Figure(
+            go.Bar(
+                x=all_days_df["buy_day"],
+                y=all_days_df["avg_after_tax_return_pct"],
+                marker_color=colors,
+                hovertemplate="Buy %{x} -> Avg After-Tax Return: %{y:.2f}%<extra></extra>",
+            )
+        )
         fig.update_layout(
             title=f"{selected_asset} — Avg After-Tax LTCG Return by Buy Day (Best: {best_row['buy_day']} -> {best_row['avg_after_tax_return_pct']:+.2f}%)",
             height=380,
