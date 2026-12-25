@@ -12,7 +12,9 @@ import streamlit as st
 from ltcg_engine import (
     analyze_ltcg_by_day,
     build_summary_table,
+    completed_calendar_years,
     fetch_all_prices,
+    get_bitcoin_years,
     get_eligible_community_assets,
 )
 from stock_engine import (
@@ -45,6 +47,11 @@ st.markdown(
 )
 
 
+@st.cache_data(ttl=86400, show_spinner=False)
+def cached_bitcoin_years() -> int:
+    return get_bitcoin_years()
+
+
 @st.cache_data(ttl=86400, show_spinner="Discovering CoinMetrics Community assets...")
 def cached_eligible_assets(min_samples: int = 2) -> dict[str, str]:
     return get_eligible_community_assets(min_samples=min_samples)
@@ -71,7 +78,7 @@ def cached_sp500_universe() -> dict[str, str]:
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_stock_prices_with_progress(
     ticker_tuple: tuple[str, ...],
-    cache_ver: str = "v2_1998",
+    cache_ver: str = "v3_cal_ltcg",
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
     prog = st.progress(0, text="Fetching stock histories (yfinance + Stooq/Yahoo v8)...")
 
@@ -93,7 +100,7 @@ def cached_summary_table(
     ref_date_iso: str,
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
-    cache_ver: str = "v2_1998",
+    cache_ver: str = "v3_cal_ltcg",
 ) -> pd.DataFrame:
     return build_summary_table(
         assets_map=_assets_map,
@@ -131,12 +138,18 @@ with st.sidebar:
     )
     ltcg_tax_rate = ltcg_tax_pct / 100.0
 
+    if asset_class == "Crypto":
+        max_cycles = max(3, int(cached_bitcoin_years()))
+    else:
+        max_cycles = max(3, int(completed_calendar_years(date(1998, 1, 1), date.today())))
+
     min_samples = st.slider(
         "Min Historical Cycles (Years)",
         min_value=2,
-        max_value=8,
-        value=3,
-        help="Minimum number of completed 1-year+1-day LTCG cycles required for a buy day.",
+        max_value=max_cycles,
+        value=min(3, max_cycles),
+        key=f"min_samples_{asset_class}",
+        help=f"Minimum completed 1-year+1-day LTCG cycles required (max {max_cycles} yrs for {asset_class}).",
     )
 
     st.divider()
@@ -201,7 +214,7 @@ else:
 
     asset_list = tuple(sorted(assets_map.keys()))
     universe_key = f"{stock_universe}|{','.join(asset_list)}"
-    prices_map, source_counts = load_stock_prices_with_progress(asset_list, cache_ver="v2_1998")
+    prices_map, source_counts = load_stock_prices_with_progress(asset_list, cache_ver="v3_cal_ltcg")
     src_breakdown = (
         f"yfinance: {source_counts.get('yfinance', 0)}, "
         f"Stooq: {source_counts.get('stooq', 0)}, "

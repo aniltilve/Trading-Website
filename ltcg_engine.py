@@ -18,6 +18,43 @@ from coinmetrics.api_client import CoinMetricsClient
 
 CM_TIMESERIES_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
 
+# Precompute (is_leap, doy) -> "MM-DD" lookup tables for fast O(1) formatting
+def _build_mmdd_tables() -> tuple[np.ndarray, np.ndarray]:
+    non_leap = pd.date_range("2023-01-01", "2023-12-31", freq="D").strftime("%m-%d").to_numpy()
+    leap = pd.date_range("2024-01-01", "2024-12-31", freq="D").strftime("%m-%d").to_numpy()
+    return non_leap, leap
+
+
+_MMDD_NON_LEAP, _MMDD_LEAP = _build_mmdd_tables()
+
+
+def completed_calendar_years(start_d: date, end_d: date) -> int:
+    """Exact completed calendar years between start_d and end_d."""
+    if end_d <= start_d:
+        return 0
+    return max(0, (end_d.year - start_d.year) - ((end_d.month, end_d.day) < (start_d.month, start_d.day)))
+
+
+def get_bitcoin_years() -> int:
+    """Return number of completed years of daily PriceUSD data available for BTC."""
+    try:
+        client = CoinMetricsClient()
+        for entry in client.catalog_asset_metrics_v2(assets=["btc"], metrics=["PriceUSD"], page_size=10):
+            for m in entry.get("metrics") or []:
+                if m.get("metric") != "PriceUSD":
+                    continue
+                for freq_info in m.get("frequencies") or []:
+                    if freq_info.get("frequency") == "1d" and freq_info.get("community", True):
+                        min_t = freq_info.get("min_time")
+                        max_t = freq_info.get("max_time")
+                        if min_t and max_t:
+                            yrs = completed_calendar_years(pd.Timestamp(min_t).date(), pd.Timestamp(max_t).date())
+                            if yrs >= 2:
+                                return yrs
+    except Exception:
+        pass
+    return max(3, completed_calendar_years(date(2010, 7, 18), date.today()))
+
 
 def get_eligible_community_assets(min_samples: int = 2) -> dict[str, str]:
     """Return ``{SYMBOL: full_name}`` for all CoinMetrics Community assets with
@@ -142,122 +179,168 @@ def compute_next_buy_sell_dates(buy_mmdd: str, ref_date: date | None = None) -> 
     return candidate, next_sell, days_until
 
 
+def _doy_and_leap(dates_d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return (year_int, is_leap, day_of_year_0idx) for datetime64[D] array."""
+    y = dates_d.astype("datetime64[Y]")
+    y_int = y.astype(np.int64) + 1970
+    is_leap = (y_int % 4 == 0) & ((y_int % 100 != 0) | (y_int % 400 == 0))
+    doy = (dates_d - y.astype("datetime64[D]")).astype(np.int64)
+    return y_int, is_leap, doy
+
+
 def analyze_ltcg_by_day(
     df: pd.DataFrame,
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
 ) -> tuple[dict, pd.DataFrame]:
-    """Vectorized IRS minimum-hold LTCG return optimizer across all calendar buy days (MM-DD)."""
+    """Vectorized calendar-grid IRS minimum-hold LTCG return optimizer across all MM-DD buy days."""
     if df.empty or len(df) < 370:
         return {}, pd.DataFrame()
 
-    all_dates = df.index
+    all_dates_d = df.index.to_numpy(dtype="datetime64[D]")
     prices = df["price"].to_numpy(dtype=np.float64)
-    n = len(all_dates)
+    n = len(all_dates_d)
 
-    years = all_dates.year.to_numpy()
-    months = all_dates.month.to_numpy()
-    days = all_dates.day.to_numpy()
-
-    # Exclude Feb 29 as a buy day
-    valid_mask = ~((months == 2) & (days == 29))
-    buy_idx = np.flatnonzero(valid_mask)
-    if len(buy_idx) == 0:
+    start_d = all_dates_d[0]
+    end_d = all_dates_d[-1]
+    end_cap_ts = pd.Timestamp(end_d) - pd.DateOffset(years=1)
+    end_cap_d = np.datetime64(end_cap_ts.date(), "D")
+    if end_cap_d < start_d:
         return {}, pd.DataFrame()
 
-    # Vectorized earliest IRS LTCG-eligible sell date: buy_date + 1 year + 1 day
-    by = years[buy_idx]
-    bm = months[buy_idx]
-    add_366 = (
-        (((by % 4 == 0) & ((by % 100 != 0) | (by % 400 == 0))) & (bm < 3))
-        | ((((by + 1) % 4 == 0) & (((by + 1) % 100 != 0) | ((by + 1) % 400 == 0))) & (bm >= 3))
-    )
-    offset_days = np.where(add_366, 367, 366).astype("timedelta64[D]")
-    d_np = all_dates.to_numpy(dtype="datetime64[D]")
-    sell_idx = np.searchsorted(d_np, d_np[buy_idx] + offset_days)
+    cal_d = np.arange(start_d, end_cap_d + np.timedelta64(1, "D"), dtype="datetime64[D]")
+    _, cal_leap, cal_doy = _doy_and_leap(cal_d)
+    # Exclude Feb 29 (doy == 59 in leap years)
+    non_feb29 = ~(cal_leap & (cal_doy == 59))
+    cal_d = cal_d[non_feb29]
+    cal_leap = cal_leap[non_feb29]
+    cal_doy = cal_doy[non_feb29]
+    if len(cal_d) == 0:
+        return {}, pd.DataFrame()
 
-    bp = prices[buy_idx]
-    in_bounds = (sell_idx < n) & (bp > 0)
+    # Map each calendar buy date to the exact trading day or next trading day within <= 5 days
+    buy_idx = np.searchsorted(all_dates_d, cal_d, side="left")
+    valid_buy = buy_idx < n
+    cal_d = cal_d[valid_buy]
+    cal_leap = cal_leap[valid_buy]
+    cal_doy = cal_doy[valid_buy]
+    buy_idx = buy_idx[valid_buy]
+
+    actual_buy = all_dates_d[buy_idx]
+    buy_gap = (actual_buy - cal_d).astype(np.int64)
+    close_enough = (buy_gap >= 0) & (buy_gap <= 5)
+    if not np.any(close_enough):
+        return {}, pd.DataFrame()
+
+    cal_leap = cal_leap[close_enough]
+    cal_doy = cal_doy[close_enough]
+    actual_buy = actual_buy[close_enough]
+    buy_prices = prices[buy_idx[close_enough]]
+
+    # Exact vectorized earliest IRS LTCG sell date: actual_buy + 1 calendar year + 1 day
+    ab_y, ab_leap, ab_doy = _doy_and_leap(actual_buy)
+    y1 = ab_y + 1
+    y1_leap = (y1 % 4 == 0) & ((y1 % 100 != 0) | (y1 % 400 == 0))
+    add_days = 366 + (((ab_leap & (ab_doy < 59)) | (y1_leap & (ab_doy >= 59))).astype(np.int64))
+    target_sell = actual_buy + add_days.astype("timedelta64[D]")
+
+    sell_idx = np.searchsorted(all_dates_d, target_sell, side="left")
+    in_bounds = (sell_idx < n) & (buy_prices > 0)
     if not np.any(in_bounds):
         return {}, pd.DataFrame()
 
-    buy_idx = buy_idx[in_bounds]
+    cal_leap = cal_leap[in_bounds]
+    cal_doy = cal_doy[in_bounds]
+    actual_buy = actual_buy[in_bounds]
+    buy_prices = buy_prices[in_bounds]
     sell_idx = sell_idx[in_bounds]
-    bp = bp[in_bounds]
-    sp = prices[sell_idx]
+    sell_dates = all_dates_d[sell_idx]
+    sell_prices = prices[sell_idx]
 
-    hold_days = (d_np[sell_idx] - d_np[buy_idx]).astype(np.int64)
-    valid_hold = hold_days <= 395
+    hold_days = (sell_dates - actual_buy).astype(np.int64)
+    valid_hold = (hold_days > 365) & (hold_days <= 395)
     if not np.any(valid_hold):
         return {}, pd.DataFrame()
 
-    buy_idx = buy_idx[valid_hold]
-    sell_idx = sell_idx[valid_hold]
-    bp = bp[valid_hold]
-    sp = sp[valid_hold]
+    cal_leap = cal_leap[valid_hold]
+    cal_doy = cal_doy[valid_hold]
+    buy_prices = buy_prices[valid_hold]
+    sell_dates = sell_dates[valid_hold]
+    sell_prices = sell_prices[valid_hold]
     hold_days = hold_days[valid_hold]
 
-    gross_ret = (sp - bp) / bp
+    gross_ret = (sell_prices - buy_prices) / buy_prices
     after_tax_ret = np.where(gross_ret > 0.0, gross_ret * (1.0 - ltcg_tax_rate), gross_ret)
 
-    buy_code = months[buy_idx] * 100 + days[buy_idx]
-    sell_code = months[sell_idx] * 100 + days[sell_idx]
+    # Canonical non-leap day code 0..364 for cal_d
+    buy_code = np.where(cal_leap & (cal_doy > 59), cal_doy - 1, cal_doy)
+
+    # Sell day code 0..365 (preserving Feb 29 as code 365 if a sell falls on Feb 29)
+    _, sd_leap, sd_doy = _doy_and_leap(sell_dates)
+    sell_code = np.where(
+        sd_leap & (sd_doy == 59),
+        365,
+        np.where(sd_leap & (sd_doy > 59), sd_doy - 1, sd_doy),
+    )
 
     order = np.argsort(buy_code, kind="mergesort")
-    bc_s = buy_code[order]
-    sc_s = sell_code[order]
-    ret_s = after_tax_ret[order]
-    hold_s = hold_days[order]
+    b_sorted = buy_code[order]
+    r_sorted = after_tax_ret[order]
+    h_sorted = hold_days[order]
+    s_sorted = sell_code[order]
 
-    uniq_buy, starts, counts = np.unique(bc_s, return_index=True, return_counts=True)
-    ret_sums = np.add.reduceat(ret_s, starts)
-    win_sums = np.add.reduceat((ret_s > 0.0).astype(np.float64), starts)
-    hold_sums = np.add.reduceat(hold_s, starts)
-    hold_mins = np.minimum.reduceat(hold_s, starts)
-    hold_maxs = np.maximum.reduceat(hold_s, starts)
-
-    keep = np.flatnonzero(counts >= min_samples)
-    if len(keep) == 0:
+    uniq_b, starts, counts = np.unique(b_sorted, return_index=True, return_counts=True)
+    keep = counts >= min_samples
+    if not np.any(keep):
         return {}, pd.DataFrame()
 
-    ret_list = ret_s.tolist()
-    sc_list = sc_s.tolist()
-    med_arr = np.empty(len(keep), dtype=np.float64)
-    mode_arr = np.empty(len(keep), dtype=np.int64)
+    uniq_b = uniq_b[keep]
+    starts = starts[keep]
+    counts = counts[keep]
 
-    for idx_out, gi in enumerate(keep):
-        st = int(starts[gi])
-        cnt = int(counts[gi])
-        en = st + cnt
-        sl = ret_list[st:en]
-        sl.sort()
-        mid = cnt >> 1
-        med_arr[idx_out] = sl[mid] if (cnt & 1) else 0.5 * (sl[mid - 1] + sl[mid])
+    m_days = len(uniq_b)
+    avg_rets = np.empty(m_days, dtype=np.float64)
+    med_rets = np.empty(m_days, dtype=np.float64)
+    win_rates = np.empty(m_days, dtype=np.float64)
+    min_holds = np.empty(m_days, dtype=np.int64)
+    max_holds = np.empty(m_days, dtype=np.int64)
+    avg_holds = np.empty(m_days, dtype=np.float64)
+    sell_codes_mode = np.empty(m_days, dtype=np.int64)
 
-        scs = sc_list[st:en]
-        s0 = scs[0]
-        if all(x == s0 for x in scs):
-            mode_arr[idx_out] = s0
-        else:
-            mode_arr[idx_out] = max(sorted(set(scs)), key=scs.count)
+    for i in range(m_days):
+        a = int(starts[i])
+        b = a + int(counts[i])
+        rs = r_sorted[a:b]
+        hs = h_sorted[a:b]
+        ss = s_sorted[a:b]
+        avg_rets[i] = float(rs.mean())
+        med_rets[i] = float(np.median(rs))
+        win_rates[i] = float((rs > 0.0).mean() * 100.0)
+        min_holds[i] = int(hs.min())
+        max_holds[i] = int(hs.max())
+        avg_holds[i] = float(hs.mean())
+        vals, vcnts = np.unique(ss, return_counts=True)
+        sell_codes_mode[i] = int(vals[int(np.argmax(vcnts))])
 
-    kc = counts[keep]
-    k_buy = uniq_buy[keep]
+    buy_days_str = _MMDD_NON_LEAP[uniq_b]
+    sell_str_tbl = np.append(_MMDD_NON_LEAP, "02-29")
+    sell_days_str = sell_str_tbl[sell_codes_mode]
+
     summary = pd.DataFrame(
         {
-            "buy_day": [f"{c // 100:02d}-{c % 100:02d}" for c in k_buy],
-            "sell_day": [f"{c // 100:02d}-{c % 100:02d}" for c in mode_arr],
-            "avg_after_tax_return_pct": np.round((ret_sums[keep] / kc) * 100.0, 2),
-            "median_after_tax_return_pct": np.round(med_arr * 100.0, 2),
-            "win_rate_pct": np.round((win_sums[keep] / kc) * 100.0, 1),
-            "min_holding_days": hold_mins[keep].astype(int),
-            "max_holding_days": hold_maxs[keep].astype(int),
-            "avg_holding_days": np.round(hold_sums[keep] / kc, 2),
-            "sample_years": kc.astype(int),
+            "buy_day": buy_days_str,
+            "sell_day": sell_days_str,
+            "avg_after_tax_return_pct": np.round(avg_rets * 100.0, 2),
+            "median_after_tax_return_pct": np.round(med_rets * 100.0, 2),
+            "win_rate_pct": np.round(win_rates, 1),
+            "min_holding_days": min_holds,
+            "max_holding_days": max_holds,
+            "avg_holding_days": np.round(avg_holds, 2),
+            "sample_years": counts.astype(int),
         }
     )
 
-    best_idx = int(summary["avg_after_tax_return_pct"].idxmax())
+    best_idx = int(np.argmax(avg_rets))
     best_stats = summary.iloc[best_idx].to_dict()
     return best_stats, summary
 
