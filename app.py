@@ -39,13 +39,49 @@ st.markdown(
 
 
 @st.cache_data(ttl=86400, show_spinner="Discovering CoinMetrics Community assets...")
-def cached_eligible_assets(min_samples: int) -> dict[str, str]:
-    return get_eligible_community_assets(min_samples=min_samples)
+def cached_eligible_assets() -> dict[str, str]:
+    return get_eligible_community_assets(min_samples=2)
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
-def cached_prices(asset_tuple: tuple[str, ...]) -> dict[str, pd.DataFrame]:
-    return fetch_all_prices(list(asset_tuple))
+@st.cache_resource(ttl=21600)
+def _shared_price_store() -> dict:
+    return {}
+
+
+def load_prices_with_progress(asset_tuple: tuple[str, ...]) -> dict[str, pd.DataFrame]:
+    store = _shared_price_store()
+    if store.get("assets") == asset_tuple and store.get("prices") is not None:
+        return store["prices"]
+
+    total_batches = max((len(asset_tuple) + 24) // 25, 1)
+    bar = st.progress(0.0, text=f"Fetching CoinMetrics batches: 0 / {total_batches}...")
+
+    def _on_progress(done: int, total: int) -> None:
+        pct = min(max(done / max(total, 1), 0.0), 1.0)
+        bar.progress(pct, text=f"Fetching CoinMetrics batches: {done} / {total}...")
+
+    prices_map = fetch_all_prices(list(asset_tuple), progress_cb=_on_progress)
+    bar.empty()
+    store["assets"] = asset_tuple
+    store["prices"] = prices_map
+    return prices_map
+
+
+@st.cache_data(ttl=21600, show_spinner="Computing optimal LTCG dates...")
+def cached_summary_table(
+    _assets_map: dict[str, str],
+    _prices_map: dict[str, pd.DataFrame],
+    ltcg_tax_rate: float,
+    min_samples: int,
+    ref_date_iso: str,
+) -> pd.DataFrame:
+    return build_summary_table(
+        assets_map=_assets_map,
+        prices_map=_prices_map,
+        ltcg_tax_rate=ltcg_tax_rate,
+        min_samples=min_samples,
+        ref_date=date.fromisoformat(ref_date_iso),
+    )
 
 
 with st.sidebar:
@@ -85,6 +121,7 @@ with st.sidebar:
     st.divider()
     if st.button("Refresh CoinMetrics Data", use_container_width=True):
         st.cache_data.clear()
+        st.cache_resource.clear()
         st.rerun()
 
 today = date.today()
@@ -94,21 +131,20 @@ st.caption(
     f"Tax rate: {ltcg_tax_pct}% · Reference date: {today.isoformat()}"
 )
 
-assets_map = cached_eligible_assets(min_samples=min_samples)
+assets_map = cached_eligible_assets()
 if not assets_map:
     st.error("No eligible CoinMetrics Community assets were returned. Please try again.")
     st.stop()
 
 asset_list = tuple(assets_map.keys())
-with st.spinner(f"Fetching daily CoinMetrics PriceUSD history for {len(asset_list)} eligible assets..."):
-    prices_map = cached_prices(asset_list)
+prices_map = load_prices_with_progress(asset_list)
 
-df_all = build_summary_table(
-    assets_map=assets_map,
-    prices_map=prices_map,
+df_all = cached_summary_table(
+    _assets_map=assets_map,
+    _prices_map=prices_map,
     ltcg_tax_rate=ltcg_tax_rate,
     min_samples=min_samples,
-    ref_date=today,
+    ref_date_iso=today.isoformat(),
 )
 
 if df_all.empty:
