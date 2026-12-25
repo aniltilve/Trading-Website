@@ -16,6 +16,7 @@ from ltcg_engine import (
     get_eligible_community_assets,
 )
 from stock_engine import (
+    STOCK_START_DATE,
     TOP_LARGE_CAP,
     fetch_all_stock_prices,
     get_sp500_universe,
@@ -70,6 +71,7 @@ def cached_sp500_universe() -> dict[str, str]:
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_stock_prices_with_progress(
     ticker_tuple: tuple[str, ...],
+    cache_ver: str = "v2_1998",
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
     prog = st.progress(0, text="Fetching stock histories (yfinance + Stooq/Yahoo v8)...")
 
@@ -91,6 +93,7 @@ def cached_summary_table(
     ref_date_iso: str,
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
+    cache_ver: str = "v2_1998",
 ) -> pd.DataFrame:
     return build_summary_table(
         assets_map=_assets_map,
@@ -198,14 +201,14 @@ else:
 
     asset_list = tuple(sorted(assets_map.keys()))
     universe_key = f"{stock_universe}|{','.join(asset_list)}"
-    prices_map, source_counts = load_stock_prices_with_progress(asset_list)
+    prices_map, source_counts = load_stock_prices_with_progress(asset_list, cache_ver="v2_1998")
     src_breakdown = (
         f"yfinance: {source_counts.get('yfinance', 0)}, "
         f"Stooq: {source_counts.get('stooq', 0)}, "
         f"Yahoo v8: {source_counts.get('yahoo_v8', 0)}"
     )
     caption_text = (
-        f"{stock_universe} ({len(assets_map)} tickers) · Minimum-hold IRS LTCG (+1 year + 1 day) · "
+        f"{stock_universe} ({len(assets_map)} tickers) · Start >= {STOCK_START_DATE} · Minimum-hold IRS LTCG (+1 year + 1 day) · "
         f"Tax rate: {ltcg_tax_pct}% · Reference date: {today.isoformat()} · Sources ({src_breakdown})"
     )
 

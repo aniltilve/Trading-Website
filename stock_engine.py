@@ -1,7 +1,7 @@
 """
 Multi-API Stock History Engine (yfinance primary + Stooq & Yahoo v8 fallbacks)
 ==============================================================================
-Fetches full available daily adjusted-close history for US stocks & ETFs
+Fetches daily adjusted-close history (from 1998-01-01 onward) for US stocks & ETFs
 using batched `yfinance` downloads, with automatic fallback to Stooq's free
 public CSV endpoint and Yahoo Finance v8 chart JSON to avoid rate limits.
 """
@@ -19,6 +19,9 @@ from typing import Callable
 import pandas as pd
 import requests
 import yfinance as yf
+
+STOCK_START_DATE = "1998-01-01"
+STOCK_START_TS = pd.Timestamp(STOCK_START_DATE)
 
 SP500_CSV_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 
@@ -109,18 +112,18 @@ def _fetch_stooq_single(symbol: str) -> pd.DataFrame | None:
             }
         )
         out = out.dropna().drop_duplicates(subset=["date"], keep="last").sort_values("date")
-        out = out[out["price"] > 0].set_index("date")
+        out = out[(out["price"] > 0) & (out["date"] >= STOCK_START_TS)].set_index("date")
         return out if not out.empty else None
     except Exception:
         return None
 
 
 def _fetch_yahoo_v8_single(symbol: str) -> pd.DataFrame | None:
-    """Direct Yahoo Finance v8 chart JSON fallback (full max daily history)."""
+    """Direct Yahoo Finance v8 chart JSON fallback (daily history from STOCK_START_DATE)."""
     params = {
         "interval": "1d",
         "events": "history",
-        "period1": 0,
+        "period1": int(pd.Timestamp(STOCK_START_DATE, tz="UTC").timestamp()),
         "period2": int(time.time()),
     }
     url = (
@@ -149,19 +152,19 @@ def _fetch_yahoo_v8_single(symbol: str) -> pd.DataFrame | None:
             }
         )
         out = out.dropna().drop_duplicates(subset=["date"], keep="last").sort_values("date")
-        out = out[out["price"] > 0].set_index("date")
+        out = out[(out["price"] > 0) & (out["date"] >= STOCK_START_TS)].set_index("date")
         return out if not out.empty else None
     except Exception:
         return None
 
 
 def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
-    """Download max daily adjusted-close history for a batch of tickers via yfinance."""
+    """Download daily adjusted-close history (from STOCK_START_DATE) for a batch of tickers via yfinance."""
     out: dict[str, pd.DataFrame] = {}
     try:
         data = yf.download(
             tickers=tickers,
-            period="max",
+            start=STOCK_START_DATE,
             interval="1d",
             auto_adjust=True,
             group_by="ticker",
@@ -180,7 +183,7 @@ def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
                 df = pd.DataFrame({"price": pd.to_numeric(s, errors="coerce")})
                 df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
                 df = df.dropna()
-                df = df[df["price"] > 0].sort_index()
+                df = df[(df["price"] > 0) & (df.index >= STOCK_START_TS)].sort_index()
                 if not df.empty:
                     out[sym] = df
         else:
@@ -195,7 +198,7 @@ def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
                 if s.empty:
                     continue
                 df = pd.DataFrame({"price": s.values}, index=pd.to_datetime(s.index).tz_localize(None).normalize())
-                df = df[df["price"] > 0]
+                df = df[(df["price"] > 0) & (df.index >= STOCK_START_TS)]
                 df = df[~df.index.duplicated(keep="last")].sort_index()
                 if not df.empty:
                     out[sym] = df
@@ -209,7 +212,7 @@ def fetch_all_stock_prices(
     batch_size: int = 45,
     progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
-    """Fetch full daily stock histories using yfinance batches + Stooq & Yahoo v8 fallbacks.
+    """Fetch daily stock histories (>= 1998-01-01) using yfinance batches + Stooq & Yahoo v8 fallbacks.
 
     Returns ``(prices_map, source_counts)`` where ``source_counts`` tracks how many
     tickers were fulfilled by each API provider.
