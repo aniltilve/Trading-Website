@@ -21,7 +21,10 @@ from stock_engine import (
     STOCK_START_DATE,
     TOP_LARGE_CAP,
     fetch_all_stock_prices,
+    get_russell_2000_universe,
+    get_russell_3000_universe,
     get_sp500_universe,
+    get_wilshire_5000_universe,
 )
 
 st.set_page_config(
@@ -75,12 +78,27 @@ def cached_sp500_universe() -> dict[str, str]:
     return get_sp500_universe()
 
 
+@st.cache_data(ttl=86400, show_spinner="Loading Russell 2000 (~2,000) universe...")
+def cached_russell_2000_universe() -> dict[str, str]:
+    return get_russell_2000_universe()
+
+
+@st.cache_data(ttl=86400, show_spinner="Loading Russell 3000 (~3,000) universe...")
+def cached_russell_3000_universe() -> dict[str, str]:
+    return get_russell_3000_universe()
+
+
+@st.cache_data(ttl=86400, show_spinner="Loading Wilshire 5000 (~5,000) universe...")
+def cached_wilshire_5000_universe() -> dict[str, str]:
+    return get_wilshire_5000_universe()
+
+
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_stock_prices_with_progress(
     ticker_tuple: tuple[str, ...],
-    cache_ver: str = "v3_cal_ltcg",
+    cache_ver: str = "v6_broad_universes",
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
-    prog = st.progress(0, text="Fetching stock histories (yfinance + Stooq/Yahoo v8)...")
+    prog = st.progress(0, text=f"Fetching {len(ticker_tuple):,d} stock histories (yfinance + fallbacks)...")
 
     def _on_progress(completed: int, total: int, msg: str) -> None:
         pct = int(completed * 100 / max(total, 1))
@@ -101,7 +119,7 @@ def cached_summary_table(
     ref_date_iso: str,
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
-    cache_ver: str = "v5_fast_lam095",
+    cache_ver: str = "v6_broad_universes",
 ) -> pd.DataFrame:
     return build_summary_table(
         assets_map=_assets_map,
@@ -118,12 +136,21 @@ with st.sidebar:
 
     stock_universe = "Top 100 Large Cap & ETFs"
     custom_tickers_raw = ""
+    STOCK_UNIVERSES = [
+        "Top 100 Large Cap & ETFs",
+        "S&P 500 + ETFs (~515)",
+        "Russell 2000 (~2,000)",
+        "Russell 3000 (~3,000)",
+        "Wilshire 5000 (~5,000)",
+    ]
     if asset_class == "Stocks":
         stock_universe = st.selectbox(
             "Stock Universe",
-            ["Top 100 Large Cap & ETFs", "Full S&P 500 + ETFs (~515)"],
+            STOCK_UNIVERSES,
             index=0,
         )
+        if stock_universe in ("Russell 2000 (~2,000)", "Russell 3000 (~3,000)", "Wilshire 5000 (~5,000)"):
+            st.caption("First uncached download takes ~1-3 min, then stays cached for 6 hours.")
         custom_tickers_raw = st.text_input(
             "Add Custom Tickers",
             placeholder="e.g. RIVN, SOFI, ARM",
@@ -206,8 +233,14 @@ if asset_class == "Crypto":
         f"Tax rate: {ltcg_tax_pct}% · Reference date: {today.isoformat()}"
     )
 else:
-    if stock_universe.startswith("Full S&P 500"):
+    if stock_universe == "S&P 500 + ETFs (~515)":
         assets_map = dict(cached_sp500_universe())
+    elif stock_universe == "Russell 2000 (~2,000)":
+        assets_map = dict(cached_russell_2000_universe())
+    elif stock_universe == "Russell 3000 (~3,000)":
+        assets_map = dict(cached_russell_3000_universe())
+    elif stock_universe == "Wilshire 5000 (~5,000)":
+        assets_map = dict(cached_wilshire_5000_universe())
     else:
         assets_map = dict(sorted(TOP_LARGE_CAP.items(), key=lambda kv: kv[0]))
 
@@ -225,7 +258,7 @@ else:
 
     asset_list = tuple(sorted(assets_map.keys()))
     universe_key = f"{stock_universe}|{','.join(asset_list)}"
-    prices_map, source_counts = load_stock_prices_with_progress(asset_list, cache_ver="v3_cal_ltcg")
+    prices_map, source_counts = load_stock_prices_with_progress(asset_list, cache_ver="v6_broad_universes")
     src_breakdown = (
         f"yfinance: {source_counts.get('yfinance', 0)}, "
         f"Stooq: {source_counts.get('stooq', 0)}, "
@@ -238,16 +271,18 @@ else:
 
 st.caption(caption_text)
 
-df_all = cached_summary_table(
-    asset_class=asset_class,
-    universe_key=universe_key,
-    ltcg_tax_rate=ltcg_tax_rate,
-    min_samples=min_samples,
-    decay_lambda=decay_lambda,
-    ref_date_iso=today.isoformat(),
-    _assets_map=assets_map,
-    _prices_map=prices_map,
-)
+with st.spinner("Computing LTCG optimal buy & sell dates..."):
+    df_all = cached_summary_table(
+        asset_class=asset_class,
+        universe_key=universe_key,
+        ltcg_tax_rate=ltcg_tax_rate,
+        min_samples=min_samples,
+        decay_lambda=decay_lambda,
+        ref_date_iso=today.isoformat(),
+        _assets_map=assets_map,
+        _prices_map=prices_map,
+        cache_ver="v6_broad_universes",
+    )
 
 if df_all.empty:
     st.warning("No assets satisfied the minimum historical cycles filter. Try lowering Min Historical Cycles.")

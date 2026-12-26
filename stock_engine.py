@@ -24,6 +24,9 @@ STOCK_START_DATE = "1998-01-01"
 STOCK_START_TS = pd.Timestamp(STOCK_START_DATE)
 
 SP500_CSV_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
+NASDAQ_TRADED_URL = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
+SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
+SEC_HEADERS = {"User-Agent": "ForsyteResearch contact@forsyte.io"}
 
 MAJOR_ETFS: dict[str, str] = {
     "SPY": "SPDR S&P 500 ETF",
@@ -94,6 +97,68 @@ def get_sp500_universe() -> dict[str, str]:
     return dict(sorted(universe.items(), key=lambda kv: kv[0]))
 
 
+def get_ranked_us_equities() -> list[tuple[str, str]]:
+    """Return active US common stocks ordered by SEC market-cap rank, plus remaining active US stocks."""
+    active_us: dict[str, str] = {}
+    try:
+        r_nasdaq = requests.get(NASDAQ_TRADED_URL, timeout=20)
+        r_nasdaq.raise_for_status()
+        df = pd.read_csv(io.StringIO(r_nasdaq.text), sep="|")
+        df = df[(df["Test Issue"] == "N") & (df["ETF"] == "N") & df["Symbol"].notna()]
+        clean = df[
+            ~df["Symbol"].astype(str).str.contains(r"[\$\.\^]", regex=True)
+            & ~df["Security Name"].astype(str).str.contains(
+                "Warrant|Right|Unit|Preferred|Note|Debenture|Trust", case=False, na=False
+            )
+        ]
+        for _, row in clean.iterrows():
+            sym = str(row["Symbol"]).strip().upper()
+            sec_name = str(row["Security Name"]).strip()
+            if sym:
+                active_us[sym] = sec_name or sym
+    except Exception:
+        active_us = {k: v for k, v in TOP_LARGE_CAP.items() if k not in MAJOR_ETFS}
+
+    ranked: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    try:
+        r_sec = requests.get(SEC_TICKERS_URL, headers=SEC_HEADERS, timeout=20)
+        r_sec.raise_for_status()
+        sec_data = r_sec.json()
+        for _, entry in sorted(sec_data.items(), key=lambda kv: int(kv[0])):
+            sym = str(entry.get("ticker", "")).strip().upper()
+            if not sym or sym in seen or sym not in active_us:
+                continue
+            title = str(entry.get("title") or active_us[sym]).strip()
+            ranked.append((sym, active_us[sym] or title))
+            seen.add(sym)
+    except Exception:
+        pass
+
+    for sym, sec_name in active_us.items():
+        if sym not in seen:
+            ranked.append((sym, sec_name))
+            seen.add(sym)
+
+    return ranked
+
+
+def get_russell_2000_universe() -> dict[str, str]:
+    """Return small-cap US stocks (SEC market-cap ranks 1000..3000)."""
+    return dict(get_ranked_us_equities()[1000:3000])
+
+
+def get_russell_3000_universe() -> dict[str, str]:
+    """Return top 3,000 US stocks by SEC market-cap rank."""
+    return dict(get_ranked_us_equities()[0:3000])
+
+
+def get_wilshire_5000_universe() -> dict[str, str]:
+    """Return up to 5,000 Total US Market common stocks."""
+    return dict(get_ranked_us_equities()[0:5000])
+
+
 def _fetch_stooq_single(symbol: str) -> pd.DataFrame | None:
     """Free keyless Stooq daily CSV fallback (no Yahoo rate limits)."""
     stooq_sym = f"{symbol.lower().replace('-', '.')}.us"
@@ -119,7 +184,7 @@ def _fetch_stooq_single(symbol: str) -> pd.DataFrame | None:
 
 
 def _fetch_yahoo_v8_single(symbol: str) -> pd.DataFrame | None:
-    """Direct Yahoo Finance v8 chart JSON fallback (daily history from STOCK_START_DATE)."""
+    """Direct Yahoo Finance v8 chart JSON fallback (daily history >= 1998-01-01)."""
     params = {
         "interval": "1d",
         "events": "history",
@@ -159,7 +224,7 @@ def _fetch_yahoo_v8_single(symbol: str) -> pd.DataFrame | None:
 
 
 def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
-    """Download daily adjusted-close history (from STOCK_START_DATE) for a batch of tickers via yfinance."""
+    """Download daily adjusted-close history (>= 1998-01-01) for a batch of tickers via yfinance."""
     out: dict[str, pd.DataFrame] = {}
     try:
         data = yf.download(
@@ -209,17 +274,22 @@ def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
 
 def fetch_all_stock_prices(
     tickers: list[str],
-    batch_size: int = 45,
+    batch_size: int | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
-    """Fetch daily stock histories (>= 1998-01-01) using yfinance batches + Stooq & Yahoo v8 fallbacks.
+    """Fetch daily stock histories (>= 1998-01-01) using yfinance batches + Stooq/Yahoo v8 fallbacks.
 
-    Returns ``(prices_map, source_counts)`` where ``source_counts`` tracks how many
-    tickers were fulfilled by each API provider.
+    Auto-sizes batches (100 for >600 tickers, 50 otherwise) and bounds fallback requests
+    to avoid stalling large 2,000-5,000 stock scans on delisted micro-caps.
     """
+    t0 = time.monotonic()
     all_prices: dict[str, pd.DataFrame] = {}
     source_counts = {"yfinance": 0, "stooq": 0, "yahoo_v8": 0}
-    batches = [tickers[i : i + batch_size] for i in range(0, len(tickers), batch_size)]
+    if not tickers:
+        return all_prices, source_counts
+
+    eff_batch = batch_size if batch_size is not None else (100 if len(tickers) > 600 else 50)
+    batches = [tickers[i : i + eff_batch] for i in range(0, len(tickers), eff_batch)]
     total_steps = len(batches) + 1
 
     # Pass 1: Fast bulk yfinance downloads
@@ -228,11 +298,26 @@ def fetch_all_stock_prices(
         all_prices.update(batch_res)
         source_counts["yfinance"] += len(batch_res)
         if progress_cb:
-            progress_cb(idx, total_steps, f"yfinance batch {idx}/{len(batches)} ({len(all_prices)} loaded)")
+            elapsed = time.monotonic() - t0
+            eta = (elapsed / idx) * (len(batches) - idx)
+            progress_cb(
+                idx,
+                total_steps,
+                f"yfinance batch {idx}/{len(batches)} ({len(all_prices)}/{len(tickers)} loaded, {elapsed:.0f}s elapsed, ~{eta:.0f}s ETA)",
+            )
 
-    # Pass 2: Multi-API fallback (Stooq -> Yahoo v8) for any missing/rate-limited tickers
+    # Pass 2: Multi-API fallback (Stooq -> Yahoo v8) only for smaller universes or heavy throttling
     missing = [t for t in tickers if t not in all_prices]
-    if missing:
+    if missing and (len(tickers) <= 600 or len(all_prices) < 0.6 * len(tickers)):
+        fallback_targets = missing[:150]
+        if progress_cb:
+            elapsed = time.monotonic() - t0
+            progress_cb(
+                len(batches),
+                total_steps,
+                f"Fallback APIs for {len(fallback_targets)} missing tickers ({elapsed:.0f}s elapsed)...",
+            )
+
         def _fallback_one(sym: str) -> tuple[str, pd.DataFrame | None, str]:
             df_stq = _fetch_stooq_single(sym)
             if df_stq is not None and len(df_stq) >= 370:
@@ -243,7 +328,7 @@ def fetch_all_stock_prices(
             return sym, df_stq, "stooq" if df_stq is not None else ""
 
         with ThreadPoolExecutor(max_workers=4) as pool:
-            for fut in as_completed([pool.submit(_fallback_one, m) for m in missing]):
+            for fut in as_completed([pool.submit(_fallback_one, m) for m in fallback_targets]):
                 sym, df_fb, src = fut.result()
                 if df_fb is not None and not df_fb.empty:
                     all_prices[sym] = df_fb
@@ -251,6 +336,7 @@ def fetch_all_stock_prices(
                         source_counts[src] += 1
 
     if progress_cb:
-        progress_cb(total_steps, total_steps, f"Completed ({len(all_prices)}/{len(tickers)} stocks loaded)")
+        elapsed = time.monotonic() - t0
+        progress_cb(total_steps, total_steps, f"Completed ({len(all_prices)}/{len(tickers)} stocks loaded in {elapsed:.1f}s)")
 
     return all_prices, source_counts
