@@ -1,0 +1,13 @@
+{
+  "crypto_updated_utc": "2026-12-26 01:15 UTC",
+  "crypto_assets": 558,
+  "stocks_updated_utc": "2026-12-26 01:16 UTC",
+  "stocks_assets": 510,
+  "stocks_sources": {
+    "yfinance": 515,
+    "stooq": 0,
+    "yahoo_v8": 0
+  },
+  "decay_lambda": 0.95,
+  "stock_start_date": "1998-01-01"
+}
