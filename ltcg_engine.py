@@ -192,6 +192,7 @@ def analyze_ltcg_by_day(
     df: pd.DataFrame,
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
+    decay_half_life: float = 4.0,
 ) -> tuple[dict, pd.DataFrame]:
     """Vectorized calendar-grid IRS minimum-hold LTCG return optimizer across all MM-DD buy days."""
     if df.empty or len(df) < 370:
@@ -209,10 +210,11 @@ def analyze_ltcg_by_day(
         return {}, pd.DataFrame()
 
     cal_d = np.arange(start_d, end_cap_d + np.timedelta64(1, "D"), dtype="datetime64[D]")
-    _, cal_leap, cal_doy = _doy_and_leap(cal_d)
+    cal_y, cal_leap, cal_doy = _doy_and_leap(cal_d)
     # Exclude Feb 29 (doy == 59 in leap years)
     non_feb29 = ~(cal_leap & (cal_doy == 59))
     cal_d = cal_d[non_feb29]
+    cal_y = cal_y[non_feb29]
     cal_leap = cal_leap[non_feb29]
     cal_doy = cal_doy[non_feb29]
     if len(cal_d) == 0:
@@ -232,6 +234,7 @@ def analyze_ltcg_by_day(
     if not np.any(close_enough):
         return {}, pd.DataFrame()
 
+    cal_y = cal_y[close_enough]
     cal_leap = cal_leap[close_enough]
     cal_doy = cal_doy[close_enough]
     actual_buy = actual_buy[close_enough]
@@ -249,6 +252,7 @@ def analyze_ltcg_by_day(
     if not np.any(in_bounds):
         return {}, pd.DataFrame()
 
+    cal_y = cal_y[in_bounds]
     cal_leap = cal_leap[in_bounds]
     cal_doy = cal_doy[in_bounds]
     actual_buy = actual_buy[in_bounds]
@@ -262,6 +266,7 @@ def analyze_ltcg_by_day(
     if not np.any(valid_hold):
         return {}, pd.DataFrame()
 
+    cal_y = cal_y[valid_hold]
     cal_leap = cal_leap[valid_hold]
     cal_doy = cal_doy[valid_hold]
     buy_prices = buy_prices[valid_hold]
@@ -285,6 +290,7 @@ def analyze_ltcg_by_day(
 
     order = np.argsort(buy_code, kind="mergesort")
     b_sorted = buy_code[order]
+    y_sorted = cal_y[order].astype(np.float64)
     r_sorted = after_tax_ret[order]
     h_sorted = hold_days[order]
     s_sorted = sell_code[order]
@@ -299,7 +305,9 @@ def analyze_ltcg_by_day(
     counts = counts[keep]
 
     m_days = len(uniq_b)
+    decay_rate = np.log(2.0) / max(float(decay_half_life), 0.25)
     avg_rets = np.empty(m_days, dtype=np.float64)
+    w_avg_rets = np.empty(m_days, dtype=np.float64)
     med_rets = np.empty(m_days, dtype=np.float64)
     win_rates = np.empty(m_days, dtype=np.float64)
     min_holds = np.empty(m_days, dtype=np.int64)
@@ -310,10 +318,15 @@ def analyze_ltcg_by_day(
     for i in range(m_days):
         a = int(starts[i])
         b = a + int(counts[i])
+        ys = y_sorted[a:b]
         rs = r_sorted[a:b]
         hs = h_sorted[a:b]
         ss = s_sorted[a:b]
         avg_rets[i] = float(rs.mean())
+        ages = np.max(ys) - ys
+        raw_w = np.exp(-decay_rate * ages)
+        w = raw_w / np.sum(raw_w)
+        w_avg_rets[i] = float(np.dot(w, rs))
         med_rets[i] = float(np.median(rs))
         win_rates[i] = float((rs > 0.0).mean() * 100.0)
         min_holds[i] = int(hs.min())
@@ -331,6 +344,7 @@ def analyze_ltcg_by_day(
             "buy_day": buy_days_str,
             "sell_day": sell_days_str,
             "avg_after_tax_return_pct": np.round(avg_rets * 100.0, 2),
+            "weighted_avg_after_tax_return_pct": np.round(w_avg_rets * 100.0, 2),
             "median_after_tax_return_pct": np.round(med_rets * 100.0, 2),
             "win_rate_pct": np.round(win_rates, 1),
             "min_holding_days": min_holds,
@@ -351,6 +365,7 @@ def build_summary_table(
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
     ref_date: date | None = None,
+    decay_half_life: float = 4.0,
 ) -> pd.DataFrame:
     """Build the full sortable table of optimal LTCG buy/sell dates across all assets."""
     today = ref_date or date.today()
@@ -360,7 +375,12 @@ def build_summary_table(
         df = prices_map.get(sym)
         if df is None or df.empty:
             continue
-        best, _ = analyze_ltcg_by_day(df, ltcg_tax_rate=ltcg_tax_rate, min_samples=min_samples)
+        best, _ = analyze_ltcg_by_day(
+            df,
+            ltcg_tax_rate=ltcg_tax_rate,
+            min_samples=min_samples,
+            decay_half_life=decay_half_life,
+        )
         if not best:
             continue
 
@@ -375,6 +395,7 @@ def build_summary_table(
                 "Buy Day (MM-DD)": best["buy_day"],
                 "Sell Day (MM-DD)": best["sell_day"],
                 "Avg After-Tax Return (%)": best["avg_after_tax_return_pct"],
+                "Weighted Avg After-Tax Return (%)": best["weighted_avg_after_tax_return_pct"],
                 "Median After-Tax Return (%)": best["median_after_tax_return_pct"],
                 "Win Rate (%)": best["win_rate_pct"],
                 "Cycles Tested (Yrs)": best["sample_years"],
