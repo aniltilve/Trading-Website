@@ -97,18 +97,18 @@ def cached_summary_table(
     universe_key: str,
     ltcg_tax_rate: float,
     min_samples: int,
-    decay_half_life: float,
+    decay_lambda: float,
     ref_date_iso: str,
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
-    cache_ver: str = "v4_exp_decay",
+    cache_ver: str = "v5_fast_lam095",
 ) -> pd.DataFrame:
     return build_summary_table(
         assets_map=_assets_map,
         prices_map=_prices_map,
         ltcg_tax_rate=ltcg_tax_rate,
         min_samples=min_samples,
-        decay_half_life=decay_half_life,
+        decay_lambda=decay_lambda,
         ref_date=date.fromisoformat(ref_date_iso),
     )
 
@@ -153,13 +153,13 @@ with st.sidebar:
         key=f"min_samples_{asset_class}",
         help=f"Minimum completed 1-year+1-day LTCG cycles required (max {max_cycles} yrs for {asset_class}).",
     )
-    decay_half_life = st.slider(
-        "Exp. Decay Half-Life (Years)",
-        min_value=1.0,
-        max_value=10.0,
-        value=4.0,
-        step=0.5,
-        help="Normalized exponential decay half-life for Weighted Avg After-Tax Return (weights sum to 1).",
+    decay_lambda = st.slider(
+        "Exp. Decay Factor (λ)",
+        min_value=0.50,
+        max_value=1.00,
+        value=0.95,
+        step=0.01,
+        help="Normalized exponential decay factor per year (λ=0.95 ≈ 13.5-year half-life; weights sum to 1).",
     )
 
     st.divider()
@@ -243,7 +243,7 @@ df_all = cached_summary_table(
     universe_key=universe_key,
     ltcg_tax_rate=ltcg_tax_rate,
     min_samples=min_samples,
-    decay_half_life=decay_half_life,
+    decay_lambda=decay_lambda,
     ref_date_iso=today.isoformat(),
     _assets_map=assets_map,
     _prices_map=prices_map,
@@ -374,7 +374,7 @@ if not filtered.empty:
         prices_map[selected_asset],
         ltcg_tax_rate=ltcg_tax_rate,
         min_samples=min_samples,
-        decay_half_life=decay_half_life,
+        decay_lambda=decay_lambda,
     )
     if not all_days_df.empty:
         colors = ["#00C896" if d == best_row["buy_day"] else "#2962FF" for d in all_days_df["buy_day"]]

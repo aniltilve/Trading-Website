@@ -192,7 +192,7 @@ def analyze_ltcg_by_day(
     df: pd.DataFrame,
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
-    decay_half_life: float = 4.0,
+    decay_lambda: float = 0.95,
 ) -> tuple[dict, pd.DataFrame]:
     """Vectorized calendar-grid IRS minimum-hold LTCG return optimizer across all MM-DD buy days."""
     if df.empty or len(df) < 370:
@@ -288,56 +288,54 @@ def analyze_ltcg_by_day(
         np.where(sd_leap & (sd_doy > 59), sd_doy - 1, sd_doy),
     )
 
-    order = np.argsort(buy_code, kind="mergesort")
-    b_sorted = buy_code[order]
-    y_sorted = cal_y[order].astype(np.float64)
-    r_sorted = after_tax_ret[order]
-    h_sorted = hold_days[order]
-    s_sorted = sell_code[order]
-
-    uniq_b, starts, counts = np.unique(b_sorted, return_index=True, return_counts=True)
-    keep = counts >= min_samples
-    if not np.any(keep):
+    uniq_keys, inv_idx, counts = np.unique(buy_code, return_inverse=True, return_counts=True)
+    valid_grp_mask = counts >= min_samples
+    if not np.any(valid_grp_mask):
         return {}, pd.DataFrame()
 
-    uniq_b = uniq_b[keep]
-    starts = starts[keep]
-    counts = counts[keep]
+    row_valid = valid_grp_mask[inv_idx]
+    num_g = int(np.sum(valid_grp_mask))
+    old_to_new = np.full(len(uniq_keys), -1, dtype=np.int32)
+    old_to_new[valid_grp_mask] = np.arange(num_g, dtype=np.int32)
+    g_idx = old_to_new[inv_idx[row_valid]]
 
-    m_days = len(uniq_b)
-    decay_rate = np.log(2.0) / max(float(decay_half_life), 0.25)
-    avg_rets = np.empty(m_days, dtype=np.float64)
-    w_avg_rets = np.empty(m_days, dtype=np.float64)
-    med_rets = np.empty(m_days, dtype=np.float64)
-    win_rates = np.empty(m_days, dtype=np.float64)
-    min_holds = np.empty(m_days, dtype=np.int64)
-    max_holds = np.empty(m_days, dtype=np.int64)
-    avg_holds = np.empty(m_days, dtype=np.float64)
-    sell_codes_mode = np.empty(m_days, dtype=np.int64)
+    v_rets = after_tax_ret[row_valid]
+    v_holds = hold_days[row_valid]
+    v_years = cal_y[row_valid].astype(np.float64)
+    v_wins = (v_rets > 0.0).astype(np.float64)
+    v_counts = counts[valid_grp_mask]
 
-    for i in range(m_days):
-        a = int(starts[i])
-        b = a + int(counts[i])
-        ys = y_sorted[a:b]
-        rs = r_sorted[a:b]
-        hs = h_sorted[a:b]
-        ss = s_sorted[a:b]
-        avg_rets[i] = float(rs.mean())
-        ages = np.max(ys) - ys
-        raw_w = np.exp(-decay_rate * ages)
-        w = raw_w / np.sum(raw_w)
-        w_avg_rets[i] = float(np.dot(w, rs))
-        med_rets[i] = float(np.median(rs))
-        win_rates[i] = float((rs > 0.0).mean() * 100.0)
-        min_holds[i] = int(hs.min())
-        max_holds[i] = int(hs.max())
-        avg_holds[i] = float(hs.mean())
-        vals, vcnts = np.unique(ss, return_counts=True)
-        sell_codes_mode[i] = int(vals[int(np.argmax(vcnts))])
+    # Pure NumPy Normalized Exponential Decay: w_i = lambda^(max_year - year_i) / sum(w)
+    lam = float(np.clip(decay_lambda, 1e-6, 1.0))
+    max_yr_per_g = np.full(num_g, -np.inf, dtype=np.float64)
+    np.maximum.at(max_yr_per_g, g_idx, v_years)
+    ages = max_yr_per_g[g_idx] - v_years
+    raw_w = lam ** ages
+    w_sum = np.bincount(g_idx, weights=raw_w, minlength=num_g)
+    w_ret_sum = np.bincount(g_idx, weights=raw_w * v_rets, minlength=num_g)
+    w_avg_rets = w_ret_sum / np.maximum(w_sum, 1e-15)
 
-    buy_days_str = _MMDD_NON_LEAP[uniq_b]
-    sell_str_tbl = np.append(_MMDD_NON_LEAP, "02-29")
-    sell_days_str = sell_str_tbl[sell_codes_mode]
+    avg_rets = np.bincount(g_idx, weights=v_rets, minlength=num_g) / v_counts
+    win_rates = (np.bincount(g_idx, weights=v_wins, minlength=num_g) / v_counts) * 100.0
+    avg_holds = np.bincount(g_idx, weights=v_holds, minlength=num_g) / v_counts
+
+    min_holds = np.full(num_g, np.iinfo(np.int64).max, dtype=np.int64)
+    max_holds = np.full(num_g, np.iinfo(np.int64).min, dtype=np.int64)
+    np.minimum.at(min_holds, g_idx, v_holds)
+    np.maximum.at(max_holds, g_idx, v_holds)
+
+    # Fast medians via single lexsort by (g_idx, v_rets)
+    order = np.lexsort((v_rets, g_idx))
+    sorted_rets = v_rets[order]
+    starts = np.zeros(num_g, dtype=np.int64)
+    np.cumsum(v_counts[:-1], out=starts[1:])
+    mid1 = starts + (v_counts - 1) // 2
+    mid2 = starts + v_counts // 2
+    med_rets = 0.5 * (sorted_rets[mid1] + sorted_rets[mid2])
+
+    v_keys = uniq_keys[valid_grp_mask]
+    buy_days_str = _MMDD_NON_LEAP[v_keys]
+    sell_days_str = _MMDD_NON_LEAP[(v_keys + 1) % 365]
 
     summary = pd.DataFrame(
         {
@@ -347,10 +345,10 @@ def analyze_ltcg_by_day(
             "weighted_avg_after_tax_return_pct": np.round(w_avg_rets * 100.0, 2),
             "median_after_tax_return_pct": np.round(med_rets * 100.0, 2),
             "win_rate_pct": np.round(win_rates, 1),
-            "min_holding_days": min_holds,
-            "max_holding_days": max_holds,
+            "min_holding_days": min_holds.astype(int),
+            "max_holding_days": max_holds.astype(int),
             "avg_holding_days": np.round(avg_holds, 2),
-            "sample_years": counts.astype(int),
+            "sample_years": v_counts.astype(int),
         }
     )
 
@@ -365,7 +363,7 @@ def build_summary_table(
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
     ref_date: date | None = None,
-    decay_half_life: float = 4.0,
+    decay_lambda: float = 0.95,
 ) -> pd.DataFrame:
     """Build the full sortable table of optimal LTCG buy/sell dates across all assets."""
     today = ref_date or date.today()
@@ -379,7 +377,7 @@ def build_summary_table(
             df,
             ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
-            decay_half_life=decay_half_life,
+            decay_lambda=decay_lambda,
         )
         if not best:
             continue
