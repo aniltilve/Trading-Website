@@ -1,8 +1,8 @@
 {
-  "crypto_updated_utc": "2026-12-27 08:10 UTC",
+  "crypto_updated_utc": "2026-12-28 09:19 UTC",
   "crypto_assets": 558,
-  "stocks_updated_utc": "2026-12-27 08:16 UTC",
-  "stocks_assets": 4311,
+  "stocks_updated_utc": "2026-12-28 09:26 UTC",
+  "stocks_assets": 4307,
   "stocks_sources": {
     "yfinance": 5000,
     "stooq": 0,
