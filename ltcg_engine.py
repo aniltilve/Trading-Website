@@ -33,6 +33,33 @@ def _build_mmdd_tables() -> tuple[np.ndarray, np.ndarray]:
 _MMDD_NON_LEAP, _MMDD_LEAP = _build_mmdd_tables()
 
 
+def half_sample_mode(values: np.ndarray) -> float:
+    """Compute the Bickel & Fruehwirth (2006) Half-Sample Mode (HSM)."""
+    xs = np.asarray(values, dtype=float)
+    xs = xs[np.isfinite(xs)]
+    n = len(xs)
+    if n == 0:
+        return float("nan")
+    if n == 1:
+        return float(xs[0])
+    xs.sort()
+    while len(xs) > 3:
+        m = len(xs)
+        h = (m + 1) // 2
+        widths = xs[h - 1:] - xs[:m - h + 1]
+        j = int(np.argmin(widths))
+        xs = xs[j : j + h]
+    if len(xs) == 2:
+        return float(0.5 * (xs[0] + xs[1]))
+    d1 = xs[1] - xs[0]
+    d2 = xs[2] - xs[1]
+    if d1 < d2:
+        return float(0.5 * (xs[0] + xs[1]))
+    if d2 < d1:
+        return float(0.5 * (xs[1] + xs[2]))
+    return float(xs[1])
+
+
 def completed_calendar_years(start_d: date, end_d: date) -> int:
     """Exact completed calendar years between start_d and end_d."""
     if end_d <= start_d:
@@ -230,7 +257,6 @@ def analyze_ltcg_by_day(
     df: pd.DataFrame,
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
-    decay_lambda: float = 0.95,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
@@ -363,16 +389,6 @@ def analyze_ltcg_by_day(
     v_wins = (v_rets > 0.0).astype(np.float64)
     v_counts = counts[valid_grp_mask]
 
-    # Pure NumPy Normalized Exponential Decay: w_i = lambda^(max_year - year_i) / sum(w)
-    lam = float(np.clip(decay_lambda, 1e-6, 1.0))
-    max_yr_per_g = np.full(num_g, -np.inf, dtype=np.float64)
-    np.maximum.at(max_yr_per_g, g_idx, v_years)
-    ages = max_yr_per_g[g_idx] - v_years
-    raw_w = lam ** ages
-    w_sum = np.bincount(g_idx, weights=raw_w, minlength=num_g)
-    w_ret_sum = np.bincount(g_idx, weights=raw_w * v_rets, minlength=num_g)
-    w_avg_rets = w_ret_sum / np.maximum(w_sum, 1e-15)
-
     avg_rets = np.bincount(g_idx, weights=v_rets, minlength=num_g) / v_counts
     win_rates = (np.bincount(g_idx, weights=v_wins, minlength=num_g) / v_counts) * 100.0
     avg_holds = np.bincount(g_idx, weights=v_holds, minlength=num_g) / v_counts
@@ -390,6 +406,13 @@ def analyze_ltcg_by_day(
     mid1 = starts + (v_counts - 1) // 2
     mid2 = starts + v_counts // 2
     med_rets = 0.5 * (sorted_rets[mid1] + sorted_rets[mid2])
+    modal_rets = np.array(
+        [
+            half_sample_mode(sorted_rets[int(starts[k]) : int(starts[k]) + int(v_counts[k])])
+            for k in range(num_g)
+        ],
+        dtype=float,
+    )
 
     v_keys = uniq_keys[valid_grp_mask]
     buy_days_str = _MMDD_NON_LEAP[v_keys]
@@ -400,7 +423,7 @@ def analyze_ltcg_by_day(
             "buy_day": buy_days_str,
             "sell_day": sell_days_str,
             "avg_after_tax_return_pct": np.round(avg_rets * 100.0, 2),
-            "weighted_avg_after_tax_return_pct": np.round(w_avg_rets * 100.0, 2),
+            "modal_after_tax_return_pct": np.round(modal_rets * 100.0, 2),
             "median_after_tax_return_pct": np.round(med_rets * 100.0, 2),
             "win_rate_pct": np.round(win_rates, 1),
             "min_holding_days": min_holds.astype(int),
@@ -421,7 +444,6 @@ def build_summary_table(
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
     ref_date: date | None = None,
-    decay_lambda: float = 0.95,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
@@ -438,7 +460,6 @@ def build_summary_table(
             df,
             ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
-            decay_lambda=decay_lambda,
             valid_windows=valid_windows,
             excluded_sell_windows=excluded_sell_windows,
             min_buy_date=min_buy_date,
@@ -457,7 +478,7 @@ def build_summary_table(
                 "Buy Day (MM-DD)": best["buy_day"],
                 "Sell Day (MM-DD)": best["sell_day"],
                 "Avg After-Tax Return (%)": best["avg_after_tax_return_pct"],
-                "Weighted Avg After-Tax Return (%)": best["weighted_avg_after_tax_return_pct"],
+                "Modal After-Tax Return (%)": best["modal_after_tax_return_pct"],
                 "Median After-Tax Return (%)": best["median_after_tax_return_pct"],
                 "Win Rate (%)": best["win_rate_pct"],
                 "Cycles Tested (Yrs)": best["sample_years"],

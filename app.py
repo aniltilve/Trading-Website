@@ -126,7 +126,7 @@ def load_prices_with_progress(asset_tuple: tuple[str, ...]) -> dict[str, pd.Data
 @st.cache_data(ttl=21600, show_spinner=False)
 def load_stock_prices_with_progress(
     ticker_tuple: tuple[str, ...],
-    cache_ver: str = "v7_parquet",
+    cache_ver: str = "v8_hsm",
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
     prog = st.progress(0, text=f"Fetching {len(ticker_tuple):,d} stock histories (yfinance + fallbacks)...")
 
@@ -161,11 +161,10 @@ def cached_summary_table(
     universe_key: str,
     ltcg_tax_rate: float,
     min_samples: int,
-    decay_lambda: float,
     ref_date_iso: str,
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
-    cache_ver: str = "v7_parquet",
+    cache_ver: str = "v8_hsm",
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
 ) -> pd.DataFrame:
@@ -174,7 +173,6 @@ def cached_summary_table(
         prices_map=_prices_map,
         ltcg_tax_rate=ltcg_tax_rate,
         min_samples=min_samples,
-        decay_lambda=decay_lambda,
         ref_date=date.fromisoformat(ref_date_iso),
         excluded_sell_windows=excluded_sell_windows,
         min_buy_date=min_buy_date,
@@ -211,7 +209,6 @@ def prepare_snapshot_table(
 today = date.today()
 meta_mtime = os.path.getmtime(METADATA_PATH) if os.path.exists(METADATA_PATH) else 0.0
 metadata = load_snapshot_metadata(meta_mtime)
-snapshot_lambda = float(metadata.get("decay_lambda", 0.95))
 
 with st.sidebar:
     asset_class = st.radio("Asset Class", ["Crypto", "Stocks", "Mutual Funds"], index=0, horizontal=True)
@@ -256,14 +253,6 @@ with st.sidebar:
         help=f"Minimum completed 1-year+1-day LTCG cycles required for a buy day (max {max_cycles} yrs for {asset_class}).",
     )
 
-    decay_lambda = st.slider(
-        "Exp. Decay Factor (\u03bb)",
-        min_value=0.50,
-        max_value=1.00,
-        value=0.95,
-        step=0.01,
-        help="Normalized exponential decay factor per year (\u03bb=0.95 \u2248 13.5-yr half-life; precomputed snapshot uses \u03bb=0.95).",
-    )
 
     st.divider()
     st.markdown("### Sorting Controls")
@@ -272,7 +261,7 @@ with st.sidebar:
         "Next Buy Date",
         "Next Sell Date",
         "Avg After-Tax Return (%)",
-        "Weighted Avg After-Tax Return (%)",
+        "Modal After-Tax Return (%)",
         "Median After-Tax Return (%)",
         "Win Rate (%)",
         "Cycles Tested (Yrs)",
@@ -302,10 +291,18 @@ snapshot_path = (
     if asset_class == "Crypto"
     else (MUTUAL_FUNDS_PARQUET if asset_class == "Mutual Funds" else STOCKS_PARQUET)
 )
-use_snapshot = os.path.exists(snapshot_path) and abs(decay_lambda - snapshot_lambda) < 1e-9
-
+use_snapshot = os.path.exists(snapshot_path)
+snap_raw = pd.DataFrame()
 if use_snapshot:
     snap_raw = load_parquet_snapshot(snapshot_path, os.path.getmtime(snapshot_path))
+    if snap_raw.empty or "Modal After-Tax Return (%)" not in snap_raw.columns:
+        use_snapshot = False
+        if not snap_raw.empty:
+            st.info(
+                "Precomputed snapshot uses the legacy weighted format; computing Half-Sample Mode live until the nightly snapshot refreshes."
+            )
+
+if use_snapshot:
     df_all = prepare_snapshot_table(snap_raw, ltcg_tax_pct=ltcg_tax_pct, min_samples=min_samples, today=today)
 
     if asset_class == "Crypto":
@@ -313,7 +310,7 @@ if use_snapshot:
         caption_text = (
             f"Precomputed nightly snapshot \u00b7 Updated: {updated_str} \u00b7 "
             f"CoinMetrics Community API crypto assets \u00b7 Minimum-hold IRS LTCG (+1 year + 1 day) \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()}"
+            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()}"
         )
     else:
         custom_syms = [
@@ -332,7 +329,6 @@ if use_snapshot:
                     prices_map=extra_prices,
                     ltcg_tax_rate=ltcg_tax_rate,
                     min_samples=min_samples,
-                    decay_lambda=decay_lambda,
                     ref_date=today,
                     excluded_sell_windows=excluded_sell_windows,
                     min_buy_date=min_buy_date,
@@ -351,7 +347,7 @@ if use_snapshot:
         caption_text = (
             f"Precomputed nightly snapshot ({universe_desc}) \u00b7 Updated: {updated_str} \u00b7 "
             f"Start >= {STOCK_START_DATE} \u00b7 Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()}"
+            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()}"
         )
 
     st.caption(caption_text)
@@ -369,7 +365,7 @@ else:
         prices_map = load_prices_with_progress(asset_list)
         caption_text = (
             f"Live CoinMetrics Community API fetch \u00b7 Minimum-hold IRS LTCG (+1 year + 1 day) \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()}"
+            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()}"
         )
     elif asset_class == "Mutual Funds":
         assets_map = dict(FLAGSHIP_MUTUAL_FUNDS)
@@ -390,7 +386,7 @@ else:
         caption_text = (
             f"Live Mutual Fund fetch ({len(asset_list):,d} funds) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
             f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()} \u00b7 "
+            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()} \u00b7 "
             f"Sources ({src_breakdown})"
         )
     else:
@@ -407,12 +403,12 @@ else:
             st.stop()
         asset_list = tuple(assets_map.keys())
         universe_key = "sp500_live"
-        prices_map, source_counts = load_stock_prices_with_progress(asset_list, cache_ver="v7_parquet")
+        prices_map, source_counts = load_stock_prices_with_progress(asset_list, cache_ver="v8_hsm")
         src_breakdown = ", ".join(f"{k}: {v}" for k, v in source_counts.items())
         caption_text = (
             f"Live Stock fetch ({len(asset_list):,d} tickers) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
             f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()} \u00b7 "
+            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()} \u00b7 "
             f"Sources ({src_breakdown})"
         )
 
@@ -423,7 +419,6 @@ else:
             universe_key=universe_key,
             ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
-            decay_lambda=decay_lambda,
             ref_date_iso=today.isoformat(),
             _assets_map=assets_map,
             _prices_map=prices_map,
@@ -516,7 +511,11 @@ st.dataframe(
         "Days Until Buy": st.column_config.NumberColumn("Days Until Buy", format="%d days"),
         "Next Sell Date": st.column_config.DateColumn("Next Sell Date", format="YYYY-MM-DD"),
         "Avg After-Tax Return (%)": st.column_config.NumberColumn("Avg After-Tax Return (%)", format="%.2f%%"),
-        "Weighted Avg After-Tax Return (%)": st.column_config.NumberColumn("Weighted Avg After-Tax Return (%)", format="%.2f%%"),
+        "Modal After-Tax Return (%)": st.column_config.NumberColumn(
+            "Modal After-Tax Return (%)",
+            format="%.2f%%",
+            help="Half-Sample Mode (HSM) of historical after-tax returns for this optimal buy day",
+        ),
         "Median After-Tax Return (%)": st.column_config.NumberColumn("Median After-Tax Return (%)", format="%.2f%%"),
         "Win Rate (%)": st.column_config.NumberColumn("Win Rate (%)", format="%.1f%%"),
         "Cycles Tested (Yrs)": st.column_config.NumberColumn("Cycles Tested", format="%d yrs"),
@@ -555,7 +554,6 @@ if not filtered.empty:
             df_sel,
             ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
-            decay_lambda=decay_lambda,
             excluded_sell_windows=excluded_sell_windows,
             min_buy_date=min_buy_date,
         )

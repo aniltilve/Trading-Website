@@ -2,7 +2,7 @@
 Nightly precompute script for Crypto & Stock LTCG Optimal Buy/Sell Scanner.
 Fetches all ~5,000 US stocks (Wilshire 5000 + S&P 500 + Major ETFs) and all
 eligible CoinMetrics Community crypto assets, precomputes LTCG optimal buy/sell
-tables across IRS tax brackets (0%, 15%, 20%) at lambda=0.95, and writes compact
+tables across IRS tax brackets (0%, 15%, 20%) using Half-Sample Mode, and writes compact
 Parquet snapshots under `data/`.
 """
 
@@ -38,14 +38,12 @@ from stock_engine import (
 )
 
 TAX_RATES = (0.0, 0.15, 0.20)
-DEFAULT_LAMBDA = 0.95
 DATA_DIR = os.path.join(ROOT, "data")
 
 
 def build_multi_tax_snapshot(
     assets_map: dict[str, str],
     prices_map: dict[str, pd.DataFrame],
-    decay_lambda: float = DEFAULT_LAMBDA,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
@@ -57,7 +55,6 @@ def build_multi_tax_snapshot(
             prices_map=prices_map,
             ltcg_tax_rate=tax,
             min_samples=2,
-            decay_lambda=decay_lambda,
             valid_windows=valid_windows,
             excluded_sell_windows=excluded_sell_windows,
             min_buy_date=min_buy_date,
@@ -100,7 +97,7 @@ def main() -> None:
         cm_assets = get_eligible_community_assets(min_samples=2)
         print(f"[Crypto] Fetching daily PriceUSD for {len(cm_assets)} assets...")
         cm_prices = fetch_all_prices(list(cm_assets.keys()))
-        df_cm = build_multi_tax_snapshot(cm_assets, cm_prices, decay_lambda=DEFAULT_LAMBDA)
+        df_cm = build_multi_tax_snapshot(cm_assets, cm_prices)
         cm_out = os.path.join(DATA_DIR, "crypto_snapshot.parquet")
         df_cm.to_parquet(cm_out, index=False, compression="snappy")
         n_cm = int(df_cm[df_cm["Tax Rate"] == 15]["Asset"].nunique()) if not df_cm.empty else 0
@@ -133,7 +130,6 @@ def main() -> None:
         df_st = build_multi_tax_snapshot(
             universe,
             st_prices,
-            decay_lambda=DEFAULT_LAMBDA,
             excluded_sell_windows=EXCLUDED_EQUITY_SELL_WINDOWS,
             min_buy_date=EQUITY_START_DATE,
         )
@@ -163,7 +159,6 @@ def main() -> None:
         df_mf = build_multi_tax_snapshot(
             mf_universe,
             mf_prices,
-            decay_lambda=DEFAULT_LAMBDA,
             excluded_sell_windows=EXCLUDED_EQUITY_SELL_WINDOWS,
             min_buy_date=EQUITY_START_DATE,
         )
@@ -178,7 +173,7 @@ def main() -> None:
         meta["mutual_funds_assets"] = n_mf
         meta["mutual_funds_sources"] = mf_src_counts
 
-    meta["decay_lambda"] = DEFAULT_LAMBDA
+    meta["mode_method"] = "half_sample_mode"
     meta["stock_start_date"] = STOCK_START_DATE
     meta["equity_start_date"] = EQUITY_START_DATE
     meta["excluded_equity_sell_windows"] = [[s, e] for s, e in EXCLUDED_EQUITY_SELL_WINDOWS]
