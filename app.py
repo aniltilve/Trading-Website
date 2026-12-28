@@ -81,6 +81,31 @@ def fmt_pct(v) -> str:
     return f"{r:.2f}".rstrip("0").rstrip(".") + "%"
 
 
+def fmt_num(v, decimals: int = 2) -> str:
+    if pd.isna(v):
+        return ""
+    r = round(float(v), decimals)
+    if r == 0.0:
+        r = 0.0
+    if r == int(r):
+        return f"{int(r)}"
+    return f"{r:.{decimals}f}".rstrip("0").rstrip(".")
+
+
+def _autofit_col_width(
+    header: str,
+    formatted_series: pd.Series | None = None,
+    min_px: int = 90,
+    max_px: int = 300,
+) -> int:
+    max_len = len(header) + 3
+    if formatted_series is not None and not formatted_series.empty:
+        sample = formatted_series.iloc[:500].astype(str)
+        if not sample.empty:
+            max_len = max(max_len, int(sample.str.len().max()))
+    return int(min(max_px, max(min_px, round(max_len * 8.4 + 36))))
+
+
 @st.cache_data(ttl=3600, show_spinner=False)
 def load_snapshot_metadata(mtime: float) -> dict:
     if not os.path.exists(METADATA_PATH):
@@ -282,14 +307,13 @@ with st.sidebar:
         "Days Until Buy",
         "Next Buy Date",
         "Next Sell Date",
+        "Composite Score",
         "Avg After-Tax Return (%)",
-        "Modal After-Tax Return (%)",
         "Median After-Tax Return (%)",
+        "Modal After-Tax Return (%)",
         "Win Rate (%)",
         "Number of Cycles Tested",
         "Avg Hold (Days)",
-        "Min Hold (Days)",
-        "Max Hold (Days)",
         "Latest Price (USD)",
         "History Start",
         "History End",
@@ -465,12 +489,21 @@ for _dcol in ("Next Buy Date", "Next Sell Date", "History Start", "History End")
     if _dcol in df_all.columns:
         df_all[_dcol] = pd.to_datetime(df_all[_dcol], errors="coerce").dt.date
 
+_M = np.maximum(0.0, df_all["Modal After-Tax Return (%)"].to_numpy(dtype=float))
+_W = np.clip(df_all["Win Rate (%)"].to_numpy(dtype=float) / 100.0, 0.0, 1.0)
+_N = np.maximum(1.0, df_all["Number of Cycles Tested"].to_numpy(dtype=float))
+df_all["Composite Score"] = np.round(
+    100.0 * np.log1p(_M / 100.0) * ((_N * _W + 2.0) / (_N + 4.0)) * np.sqrt(_N / (_N + 10.0)),
+    2,
+)
+
 df_all = df_all[
     (df_all["Avg After-Tax Return (%)"] >= 0.0)
     & (df_all["Median After-Tax Return (%)"] >= 0.0)
+    & (df_all["Modal After-Tax Return (%)"] >= 0.0)
 ].copy()
 if df_all.empty:
-    st.warning("No assets have non-negative mean and median after-tax returns under the selected filters.")
+    st.warning("No assets have non-negative mean, median, and modal after-tax returns under the selected filters.")
     st.stop()
 
 soonest = df_all.sort_values("Days Until Buy", ascending=True).iloc[0]
@@ -538,44 +571,90 @@ filtered = filtered.sort_values(sort_col, ascending=ascending, na_position="last
 st.markdown(f"### Optimal Buy & Sell Dates ({len(filtered):,d} assets)")
 st.caption("Click any column header to sort Min <-> Max directly, or use the Sort Controls in the sidebar.")
 
-display_df = filtered.drop(
-    columns=[c for c in ("Buy Day (MM-DD)", "Sell Day (MM-DD)") if c in filtered.columns]
-)
+column_order = [
+    "Ticker",
+    "Name",
+    "Next Buy Date",
+    "Days Until Buy",
+    "Next Sell Date",
+    "Avg After-Tax Return (%)",
+    "Median After-Tax Return (%)",
+    "Modal After-Tax Return (%)",
+    "Win Rate (%)",
+    "Composite Score",
+    "Number of Cycles Tested",
+    "Avg Hold (Days)",
+    "Latest Price (USD)",
+    "History Start",
+    "History End",
+]
+visible_cols = [c for c in column_order if c in filtered.columns]
+display_df = filtered[visible_cols].copy()
+
+_fmt_price = lambda v: "" if pd.isna(v) else ("$" + f"{float(v):,.2f}")
+_fmt_hold = lambda v: fmt_num(v, 1)
+_fmt_score = lambda v: fmt_num(v, 2)
+
 styled_df = display_df.style.format(
     {
         "Avg After-Tax Return (%)": fmt_pct,
-        "Modal After-Tax Return (%)": fmt_pct,
         "Median After-Tax Return (%)": fmt_pct,
+        "Modal After-Tax Return (%)": fmt_pct,
         "Win Rate (%)": fmt_pct,
-        "Latest Price (USD)": lambda v: "" if pd.isna(v) else ("$" + f"{float(v):,.2f}"),
+        "Composite Score": _fmt_score,
+        "Avg Hold (Days)": _fmt_hold,
+        "Latest Price (USD)": _fmt_price,
     }
 )
+
+_w = {
+    "Ticker": _autofit_col_width("Ticker", display_df["Ticker"] if "Ticker" in display_df else None, min_px=90, max_px=160),
+    "Name": _autofit_col_width("Name", display_df["Name"] if "Name" in display_df else None, min_px=140, max_px=280),
+    "Next Buy Date": _autofit_col_width("Next Buy Date", pd.Series(["12/31/2026"])),
+    "Days Until Buy": _autofit_col_width("Days Until Buy", display_df["Days Until Buy"].astype(str) if "Days Until Buy" in display_df else None),
+    "Next Sell Date": _autofit_col_width("Next Sell Date", pd.Series(["12/31/2027"])),
+    "Avg After-Tax Return (%)": _autofit_col_width("Avg After-Tax Return (%)", display_df["Avg After-Tax Return (%)"].map(fmt_pct) if "Avg After-Tax Return (%)" in display_df else None),
+    "Median After-Tax Return (%)": _autofit_col_width("Median After-Tax Return (%)", display_df["Median After-Tax Return (%)"].map(fmt_pct) if "Median After-Tax Return (%)" in display_df else None),
+    "Modal After-Tax Return (%)": _autofit_col_width("Modal After-Tax Return (%)", display_df["Modal After-Tax Return (%)"].map(fmt_pct) if "Modal After-Tax Return (%)" in display_df else None),
+    "Win Rate (%)": _autofit_col_width("Win Rate (%)", display_df["Win Rate (%)"].map(fmt_pct) if "Win Rate (%)" in display_df else None),
+    "Composite Score": _autofit_col_width("Composite Score", display_df["Composite Score"].map(_fmt_score) if "Composite Score" in display_df else None),
+    "Number of Cycles Tested": _autofit_col_width("Number of Cycles Tested", display_df["Number of Cycles Tested"].astype(str) if "Number of Cycles Tested" in display_df else None),
+    "Avg Hold (Days)": _autofit_col_width("Avg Hold (Days)", display_df["Avg Hold (Days)"].map(_fmt_hold) if "Avg Hold (Days)" in display_df else None),
+    "Latest Price (USD)": _autofit_col_width("Latest Price (USD)", display_df["Latest Price (USD)"].map(_fmt_price) if "Latest Price (USD)" in display_df else None),
+    "History Start": _autofit_col_width("History Start", pd.Series(["12/31/2026"])),
+    "History End": _autofit_col_width("History End", pd.Series(["12/31/2026"])),
+}
+
 st.dataframe(
     styled_df,
     use_container_width=True,
     hide_index=True,
     height=560,
+    column_order=visible_cols,
     column_config={
-        "Ticker": st.column_config.TextColumn("Ticker", width="small"),
-        "Name": st.column_config.TextColumn("Name", width="medium"),
-        "Next Buy Date": st.column_config.DateColumn("Next Buy Date", format="MM/DD/YYYY", width="small"),
-        "Days Until Buy": st.column_config.NumberColumn("Days Until Buy", format="%d days", width="small"),
-        "Next Sell Date": st.column_config.DateColumn("Next Sell Date", format="MM/DD/YYYY", width="small"),
-        "Avg After-Tax Return (%)": st.column_config.NumberColumn("Avg After-Tax Return (%)", width="small"),
+        "Ticker": st.column_config.TextColumn("Ticker", width=_w["Ticker"]),
+        "Name": st.column_config.TextColumn("Name", width=_w["Name"]),
+        "Next Buy Date": st.column_config.DateColumn("Next Buy Date", format="MM/DD/YYYY", width=_w["Next Buy Date"]),
+        "Days Until Buy": st.column_config.NumberColumn("Days Until Buy", format="%d", width=_w["Days Until Buy"]),
+        "Next Sell Date": st.column_config.DateColumn("Next Sell Date", format="MM/DD/YYYY", width=_w["Next Sell Date"]),
+        "Avg After-Tax Return (%)": st.column_config.NumberColumn("Avg After-Tax Return (%)", width=_w["Avg After-Tax Return (%)"]),
+        "Median After-Tax Return (%)": st.column_config.NumberColumn("Median After-Tax Return (%)", width=_w["Median After-Tax Return (%)"]),
         "Modal After-Tax Return (%)": st.column_config.NumberColumn(
             "Modal After-Tax Return (%)",
             help="Half-Sample Mode (HSM) of historical after-tax returns for this optimal buy day",
-            width="small",
+            width=_w["Modal After-Tax Return (%)"],
         ),
-        "Median After-Tax Return (%)": st.column_config.NumberColumn("Median After-Tax Return (%)", width="small"),
-        "Win Rate (%)": st.column_config.NumberColumn("Win Rate (%)", width="small"),
-        "Number of Cycles Tested": st.column_config.NumberColumn("Number of Cycles Tested", format="%d", width="small"),
-        "Avg Hold (Days)": st.column_config.NumberColumn("Avg Hold (Days)", format="%.1f d", width="small"),
-        "Min Hold (Days)": st.column_config.NumberColumn("Min Hold (Days)", format="%d d", width="small"),
-        "Max Hold (Days)": st.column_config.NumberColumn("Max Hold (Days)", format="%d d", width="small"),
-        "Latest Price (USD)": st.column_config.NumberColumn("Latest Price (USD)", width="small"),
-        "History Start": st.column_config.DateColumn("History Start", format="MM/DD/YYYY", width="small"),
-        "History End": st.column_config.DateColumn("History End", format="MM/DD/YYYY", width="small"),
+        "Win Rate (%)": st.column_config.NumberColumn("Win Rate (%)", width=_w["Win Rate (%)"]),
+        "Composite Score": st.column_config.NumberColumn(
+            "Composite Score",
+            help="Credibility-weighted log modal after-tax return score: 100 * ln(1 + M/100) * ((N*W + 2)/(N + 4)) * sqrt(N/(N + 10))",
+            width=_w["Composite Score"],
+        ),
+        "Number of Cycles Tested": st.column_config.NumberColumn("Number of Cycles Tested", format="%d", width=_w["Number of Cycles Tested"]),
+        "Avg Hold (Days)": st.column_config.NumberColumn("Avg Hold (Days)", width=_w["Avg Hold (Days)"]),
+        "Latest Price (USD)": st.column_config.NumberColumn("Latest Price (USD)", width=_w["Latest Price (USD)"]),
+        "History Start": st.column_config.DateColumn("History Start", format="MM/DD/YYYY", width=_w["History Start"]),
+        "History End": st.column_config.DateColumn("History End", format="MM/DD/YYYY", width=_w["History End"]),
     },
 )
 
