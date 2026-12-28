@@ -56,10 +56,29 @@ st.markdown(
             border-radius: 10px;
             padding: 12px 16px;
         }
+        [data-testid="stDataFrame"] th,
+        [data-testid="stDataFrame"] [role="columnheader"],
+        [data-testid="stTable"] th {
+            white-space: normal !important;
+            word-wrap: break-word !important;
+            overflow-wrap: break-word !important;
+            line-height: 1.2 !important;
+        }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+
+def fmt_pct(v) -> str:
+    if pd.isna(v):
+        return ""
+    r = round(float(v), 2)
+    if r == 0.0:
+        r = 0.0
+    if r == int(r):
+        return f"{int(r)}%"
+    return f"{r:.2f}".rstrip("0").rstrip(".") + "%"
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -185,7 +204,8 @@ def prepare_snapshot_table(
     min_samples: int,
     today: date,
 ) -> pd.DataFrame:
-    sub = snap_df[(snap_df["Tax Rate"] == ltcg_tax_pct) & (snap_df["Cycles Tested (Yrs)"] >= min_samples)].copy()
+    _cyc_col = "Number of Cycles Tested" if "Number of Cycles Tested" in snap_df.columns else "Cycles Tested (Yrs)"
+    sub = snap_df[(snap_df["Tax Rate"] == ltcg_tax_pct) & (snap_df[_cyc_col] >= min_samples)].copy()
     if sub.empty:
         return pd.DataFrame()
 
@@ -237,8 +257,10 @@ with st.sidebar:
     if asset_class == "Crypto":
         if os.path.exists(CRYPTO_PARQUET):
             _c_snap = load_parquet_snapshot(CRYPTO_PARQUET, os.path.getmtime(CRYPTO_PARQUET))
-            _btc_rows = _c_snap[_c_snap["Asset"] == "BTC"]
-            max_cycles = max(3, int(_btc_rows["Cycles Tested (Yrs)"].max())) if not _btc_rows.empty else max(3, int(cached_bitcoin_years()))
+            _btc_col = "Ticker" if "Ticker" in _c_snap.columns else "Asset"
+            _cyc_col = "Number of Cycles Tested" if "Number of Cycles Tested" in _c_snap.columns else "Cycles Tested (Yrs)"
+            _btc_rows = _c_snap[_c_snap[_btc_col] == "BTC"]
+            max_cycles = max(3, int(_btc_rows[_cyc_col].max())) if not _btc_rows.empty else max(3, int(cached_bitcoin_years()))
         else:
             max_cycles = max(3, int(cached_bitcoin_years()))
     else:
@@ -264,7 +286,7 @@ with st.sidebar:
         "Modal After-Tax Return (%)",
         "Median After-Tax Return (%)",
         "Win Rate (%)",
-        "Cycles Tested (Yrs)",
+        "Number of Cycles Tested",
         "Avg Hold (Days)",
         "Min Hold (Days)",
         "Max Hold (Days)",
@@ -318,7 +340,8 @@ if use_snapshot:
             for t in re.split(r"[\s,;]+", custom_tickers_raw.strip())
             if t.strip()
         ]
-        existing_syms = set(snap_raw["Asset"].unique())
+        _raw_ticker_col = "Ticker" if "Ticker" in snap_raw.columns else "Asset"
+        existing_syms = set(snap_raw[_raw_ticker_col].unique())
         extra_syms = [s for s in dict.fromkeys(custom_syms) if s not in existing_syms]
         if extra_syms:
             with st.spinner(f"Fetching custom tickers ({', '.join(extra_syms)})..."):
@@ -352,7 +375,8 @@ if use_snapshot:
 
     st.caption(caption_text)
     if not df_all.empty:
-        assets_map = dict(zip(df_all["Asset"], df_all["Name"]))
+        _t_col = "Ticker" if "Ticker" in df_all.columns else "Asset"
+        assets_map = dict(zip(df_all[_t_col], df_all["Name"]))
 
 else:
     if asset_class == "Crypto":
@@ -431,6 +455,16 @@ if df_all.empty:
     st.warning("No assets satisfied the minimum historical cycles filter. Try lowering Min Historical Cycles.")
     st.stop()
 
+df_all = df_all.rename(
+    columns={
+        "Asset": "Ticker",
+        "Cycles Tested (Yrs)": "Number of Cycles Tested",
+    }
+)
+for _dcol in ("Next Buy Date", "Next Sell Date", "History Start", "History End"):
+    if _dcol in df_all.columns:
+        df_all[_dcol] = pd.to_datetime(df_all[_dcol], errors="coerce").dt.date
+
 df_all = df_all[
     (df_all["Avg After-Tax Return (%)"] >= 0.0)
     & (df_all["Median After-Tax Return (%)"] >= 0.0)
@@ -444,9 +478,14 @@ top_ret = df_all.sort_values("Avg After-Tax Return (%)", ascending=False).iloc[0
 
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("Eligible Assets Analyzed", f"{len(df_all):,d}")
-k2.metric("Soonest Optimal Buy", f"{soonest['Asset']} ({soonest['Next Buy Date']})", f"In {int(soonest['Days Until Buy'])} days")
-k3.metric("Highest Avg After-Tax Return", f"{top_ret['Asset']} ({top_ret['Avg After-Tax Return (%)']:+,.1f}%)", f"Buy {top_ret['Buy Day (MM-DD)']}")
-k4.metric("Median Avg Return (All)", f"{df_all['Avg After-Tax Return (%)'].median():+,.1f}%")
+soonest_buy_str = (
+    soonest["Next Buy Date"].strftime("%m/%d/%Y")
+    if hasattr(soonest["Next Buy Date"], "strftime")
+    else str(soonest["Next Buy Date"])
+)
+k2.metric("Soonest Optimal Buy", f"{soonest['Ticker']} ({soonest_buy_str})", f"In {int(soonest['Days Until Buy'])} days")
+k3.metric("Highest Avg After-Tax Return", f"{top_ret['Ticker']} ({fmt_pct(top_ret['Avg After-Tax Return (%)'])})", f"Buy {top_ret['Buy Day (MM-DD)']}")
+k4.metric("Median Avg Return (All)", fmt_pct(df_all["Avg After-Tax Return (%)"].median()))
 
 search_placeholder = (
     "e.g. BTC, Solana, ETH, DOGE..."
@@ -476,18 +515,18 @@ with st.expander("Min / Max Column Range Filters (Dates & Numbers)", expanded=Fa
         value=(0.0, hi_ret),
     )
     win_range = f5.slider("Win Rate (%)", min_value=0.0, max_value=100.0, value=(0.0, 100.0))
-    cyc_lo, cyc_hi = int(df_all["Cycles Tested (Yrs)"].min()), int(df_all["Cycles Tested (Yrs)"].max())
-    cyc_range = f6.slider("Historical Cycles Tested (Yrs)", min_value=cyc_lo, max_value=max(cyc_hi, cyc_lo + 1), value=(cyc_lo, cyc_hi))
+    cyc_lo, cyc_hi = int(df_all["Number of Cycles Tested"].min()), int(df_all["Number of Cycles Tested"].max())
+    cyc_range = f6.slider("Number of Cycles Tested", min_value=cyc_lo, max_value=max(cyc_hi, cyc_lo + 1), value=(cyc_lo, cyc_hi))
 
 filtered = df_all.copy()
 if search_q:
-    filtered = filtered[filtered["Asset"].str.lower().str.contains(search_q, na=False) | filtered["Name"].str.lower().str.contains(search_q, na=False)]
+    filtered = filtered[filtered["Ticker"].str.lower().str.contains(search_q, na=False) | filtered["Name"].str.lower().str.contains(search_q, na=False)]
 
 filtered = filtered[
     (filtered["Days Until Buy"] >= days_range[0]) & (filtered["Days Until Buy"] <= days_range[1])
     & (filtered["Avg After-Tax Return (%)"] >= avg_ret_range[0]) & (filtered["Avg After-Tax Return (%)"] <= avg_ret_range[1])
     & (filtered["Win Rate (%)"] >= win_range[0]) & (filtered["Win Rate (%)"] <= win_range[1])
-    & (filtered["Cycles Tested (Yrs)"] >= cyc_range[0]) & (filtered["Cycles Tested (Yrs)"] <= cyc_range[1])
+    & (filtered["Number of Cycles Tested"] >= cyc_range[0]) & (filtered["Number of Cycles Tested"] <= cyc_range[1])
 ]
 if isinstance(buy_dt_range, tuple) and len(buy_dt_range) == 2:
     filtered = filtered[(filtered["Next Buy Date"] >= buy_dt_range[0]) & (filtered["Next Buy Date"] <= buy_dt_range[1])]
@@ -499,32 +538,44 @@ filtered = filtered.sort_values(sort_col, ascending=ascending, na_position="last
 st.markdown(f"### Optimal Buy & Sell Dates ({len(filtered):,d} assets)")
 st.caption("Click any column header to sort Min <-> Max directly, or use the Sort Controls in the sidebar.")
 
+display_df = filtered.drop(
+    columns=[c for c in ("Buy Day (MM-DD)", "Sell Day (MM-DD)") if c in filtered.columns]
+)
+styled_df = display_df.style.format(
+    {
+        "Avg After-Tax Return (%)": fmt_pct,
+        "Modal After-Tax Return (%)": fmt_pct,
+        "Median After-Tax Return (%)": fmt_pct,
+        "Win Rate (%)": fmt_pct,
+        "Latest Price (USD)": lambda v: "" if pd.isna(v) else ("$" + f"{float(v):,.2f}"),
+    }
+)
 st.dataframe(
-    filtered,
+    styled_df,
     use_container_width=True,
     hide_index=True,
     height=560,
     column_config={
-        "Asset": st.column_config.TextColumn("Asset", width="small"),
+        "Ticker": st.column_config.TextColumn("Ticker", width="small"),
         "Name": st.column_config.TextColumn("Name", width="medium"),
-        "Next Buy Date": st.column_config.DateColumn("Next Buy Date", format="YYYY-MM-DD"),
-        "Days Until Buy": st.column_config.NumberColumn("Days Until Buy", format="%d days"),
-        "Next Sell Date": st.column_config.DateColumn("Next Sell Date", format="YYYY-MM-DD"),
-        "Avg After-Tax Return (%)": st.column_config.NumberColumn("Avg After-Tax Return (%)", format="%.2f%%"),
+        "Next Buy Date": st.column_config.DateColumn("Next Buy Date", format="MM/DD/YYYY", width="small"),
+        "Days Until Buy": st.column_config.NumberColumn("Days Until Buy", format="%d days", width="small"),
+        "Next Sell Date": st.column_config.DateColumn("Next Sell Date", format="MM/DD/YYYY", width="small"),
+        "Avg After-Tax Return (%)": st.column_config.NumberColumn("Avg After-Tax Return (%)", width="small"),
         "Modal After-Tax Return (%)": st.column_config.NumberColumn(
             "Modal After-Tax Return (%)",
-            format="%.2f%%",
             help="Half-Sample Mode (HSM) of historical after-tax returns for this optimal buy day",
+            width="small",
         ),
-        "Median After-Tax Return (%)": st.column_config.NumberColumn("Median After-Tax Return (%)", format="%.2f%%"),
-        "Win Rate (%)": st.column_config.NumberColumn("Win Rate (%)", format="%.1f%%"),
-        "Cycles Tested (Yrs)": st.column_config.NumberColumn("Cycles Tested", format="%d yrs"),
-        "Avg Hold (Days)": st.column_config.NumberColumn("Avg Hold", format="%.1f d"),
-        "Min Hold (Days)": st.column_config.NumberColumn("Min Hold", format="%d d"),
-        "Max Hold (Days)": st.column_config.NumberColumn("Max Hold", format="%d d"),
-        "Latest Price (USD)": st.column_config.NumberColumn("Latest Price", format="$%.4f"),
-        "History Start": st.column_config.DateColumn("History Start", format="YYYY-MM-DD"),
-        "History End": st.column_config.DateColumn("History End", format="YYYY-MM-DD"),
+        "Median After-Tax Return (%)": st.column_config.NumberColumn("Median After-Tax Return (%)", width="small"),
+        "Win Rate (%)": st.column_config.NumberColumn("Win Rate (%)", width="small"),
+        "Number of Cycles Tested": st.column_config.NumberColumn("Number of Cycles Tested", format="%d", width="small"),
+        "Avg Hold (Days)": st.column_config.NumberColumn("Avg Hold (Days)", format="%.1f d", width="small"),
+        "Min Hold (Days)": st.column_config.NumberColumn("Min Hold (Days)", format="%d d", width="small"),
+        "Max Hold (Days)": st.column_config.NumberColumn("Max Hold (Days)", format="%d d", width="small"),
+        "Latest Price (USD)": st.column_config.NumberColumn("Latest Price (USD)", width="small"),
+        "History Start": st.column_config.DateColumn("History Start", format="MM/DD/YYYY", width="small"),
+        "History End": st.column_config.DateColumn("History End", format="MM/DD/YYYY", width="small"),
     },
 )
 
@@ -541,7 +592,7 @@ if not filtered.empty:
     st.markdown("### Calendar Return Drill-Down (All 365 Buy Days)")
     selected_asset = st.selectbox(
         "Inspect full calendar return profile for:",
-        options=filtered["Asset"].tolist(),
+        options=filtered["Ticker"].tolist(),
         format_func=lambda s: f"{s} \u2014 {assets_map.get(s, s)}",
     )
     df_sel = prices_map.get(selected_asset)
@@ -568,7 +619,7 @@ if not filtered.empty:
                 )
             )
             fig.update_layout(
-                title=f"{selected_asset} \u2014 Avg After-Tax LTCG Return by Buy Day (Best: {best_row['buy_day']} -> {best_row['avg_after_tax_return_pct']:+.2f}%)",
+                title=f"{selected_asset} \u2014 Avg After-Tax LTCG Return by Buy Day (Best: {best_row['buy_day']} -> {fmt_pct(best_row['avg_after_tax_return_pct'])})",
                 height=380,
                 paper_bgcolor="#131822",
                 plot_bgcolor="#0E131D",

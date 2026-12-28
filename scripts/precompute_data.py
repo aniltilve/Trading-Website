@@ -13,7 +13,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
@@ -33,12 +33,162 @@ from stock_engine import (
     get_mutual_funds_universe,
     STOCK_START_DATE,
     fetch_all_stock_prices,
+    get_all_us_stocks_universe,
     get_sp500_universe,
     get_wilshire_5000_universe,
 )
 
 TAX_RATES = (0.0, 0.15, 0.20)
 DATA_DIR = os.path.join(ROOT, "data")
+PRICE_CACHE_DIR = os.path.join(DATA_DIR, "price_cache")
+os.makedirs(PRICE_CACHE_DIR, exist_ok=True)
+
+
+def load_price_cache(cache_path: str) -> dict[str, pd.DataFrame]:
+    if not os.path.exists(cache_path):
+        return {}
+    try:
+        raw = pd.read_parquet(cache_path)
+    except Exception as exc:
+        print(f"  [Cache] Warning: failed to read {cache_path}: {exc}")
+        return {}
+    if raw.empty:
+        return {}
+    raw["date"] = pd.to_datetime(raw["date"], errors="coerce")
+    raw["price"] = pd.to_numeric(raw["price"], errors="coerce")
+    raw = raw.dropna(subset=["ticker", "date", "price"])
+    out: dict[str, pd.DataFrame] = {}
+    for sym, grp in raw.groupby("ticker", sort=False):
+        df = (
+            grp[["date", "price"]]
+            .drop_duplicates(subset=["date"], keep="last")
+            .sort_values("date")
+            .set_index("date")
+        )
+        df.index.name = "date"
+        if not df.empty:
+            out[str(sym)] = df
+    return out
+
+
+def save_price_cache(cache_path: str, prices_map: dict[str, pd.DataFrame]) -> None:
+    frames: list[pd.DataFrame] = []
+    for sym, df in prices_map.items():
+        if df is None or df.empty:
+            continue
+        idx_dt = pd.to_datetime(df.index, errors="coerce")
+        if getattr(idx_dt, "tz", None) is not None:
+            idx_dt = idx_dt.tz_localize(None)
+        tmp = pd.DataFrame({
+            "ticker": str(sym),
+            "date": idx_dt,
+            "price": pd.to_numeric(df["price"], errors="coerce").values,
+        })
+        tmp = tmp.dropna(subset=["date", "price"])
+        if not tmp.empty:
+            frames.append(tmp)
+    if not frames:
+        return
+    out_df = pd.concat(frames, ignore_index=True)
+    out_df = out_df.drop_duplicates(subset=["ticker", "date"], keep="last").sort_values(["ticker", "date"])
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
+    out_df.to_parquet(cache_path, index=False, compression="zstd")
+
+
+def fetch_incremental_prices(
+    cache_path: str,
+    universe: dict[str, str],
+    fetcher_fn,
+    is_crypto: bool = False,
+    progress_cb=None,
+):
+    cached = load_price_cache(cache_path)
+    today_d = datetime.now(timezone.utc).date()
+    fresh_cutoff = pd.Timestamp(today_d - timedelta(days=1))
+
+    up_to_date: list[str] = []
+    inc_by_date: dict[str, list[str]] = {}
+    new_syms: list[str] = []
+    result: dict[str, pd.DataFrame] = {}
+    src_counts: dict[str, int] = {}
+
+    for sym in universe.keys():
+        c_df = cached.get(sym)
+        if c_df is not None and not c_df.empty:
+            latest_ts = pd.Timestamp(c_df.index.max()).normalize()
+            if latest_ts >= fresh_cutoff:
+                up_to_date.append(sym)
+                result[sym] = c_df
+            else:
+                next_d = (latest_ts + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+                inc_by_date.setdefault(next_d, []).append(sym)
+        else:
+            new_syms.append(sym)
+
+    if up_to_date:
+        src_counts["cached"] = len(up_to_date)
+
+    if len(inc_by_date) > 12:
+        sorted_dates = sorted(inc_by_date.keys())
+        bucketed: dict[str, list[str]] = {}
+        recent_cutoff = (today_d - timedelta(days=7)).strftime("%Y-%m-%d")
+        older_min: str | None = None
+        older_syms: list[str] = []
+        for d_str in sorted_dates:
+            if d_str >= recent_cutoff:
+                bucketed[d_str] = inc_by_date[d_str]
+            else:
+                if older_min is None:
+                    older_min = d_str
+                older_syms.extend(inc_by_date[d_str])
+        if older_syms and older_min is not None:
+            bucketed[older_min] = older_syms
+        inc_by_date = bucketed
+
+    inc_total = sum(len(v) for v in inc_by_date.values())
+    for start_d, syms in sorted(inc_by_date.items()):
+        if is_crypto:
+            tail_map = fetcher_fn(syms, start_time=start_d, progress_cb=progress_cb)
+        else:
+            res = fetcher_fn(syms, start_date=start_d, progress_cb=progress_cb)
+            tail_map, sc = res if isinstance(res, tuple) else (res, {})
+            for k, v in sc.items():
+                src_counts[k] = src_counts.get(k, 0) + int(v)
+        for sym in syms:
+            base_df = cached[sym]
+            t_df = tail_map.get(sym)
+            if t_df is not None and not t_df.empty:
+                merged = pd.concat([base_df, t_df])
+                merged = merged[~merged.index.duplicated(keep="last")].sort_index()
+                merged.index.name = "date"
+                result[sym] = merged
+            else:
+                result[sym] = base_df
+
+    if new_syms:
+        if is_crypto:
+            new_map = fetcher_fn(new_syms, progress_cb=progress_cb)
+        else:
+            res = fetcher_fn(new_syms, progress_cb=progress_cb)
+            new_map, sc = res if isinstance(res, tuple) else (res, {})
+            for k, v in sc.items():
+                src_counts[k] = src_counts.get(k, 0) + int(v)
+        for sym, n_df in new_map.items():
+            if n_df is not None and not n_df.empty:
+                n_df = n_df[~n_df.index.duplicated(keep="last")].sort_index()
+                n_df.index.name = "date"
+                result[sym] = n_df
+
+    updated_cache = dict(cached)
+    updated_cache.update(result)
+    save_price_cache(cache_path, updated_cache)
+    print(
+        f"  [Cache] {os.path.basename(cache_path)}: universe={len(universe)} | "
+        f"up_to_date={len(up_to_date)} | incremental={inc_total} | new={len(new_syms)} | ready={len(result)}"
+    )
+    if is_crypto:
+        return result
+    return result, src_counts
 
 
 def build_multi_tax_snapshot(
@@ -73,7 +223,7 @@ def build_multi_tax_snapshot(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Precompute Crypto & Stock LTCG Parquet snapshots.")
-    parser.add_argument("--stock-limit", type=int, default=5000, help="Max US stocks to include (default 5000 = full Wilshire 5000)")
+    parser.add_argument("--stock-limit", type=int, default=0, help="Max US stocks to include (0 = all available US stocks & major ETFs)")
     parser.add_argument("--mf-limit", type=int, default=2000, help="Max US mutual funds to include (default 2000)")
     parser.add_argument("--skip-stocks", action="store_true")
     parser.add_argument("--skip-mf", action="store_true")
@@ -96,7 +246,13 @@ def main() -> None:
         print("[Crypto] Discovering CoinMetrics Community assets...")
         cm_assets = get_eligible_community_assets(min_samples=2)
         print(f"[Crypto] Fetching daily PriceUSD for {len(cm_assets)} assets...")
-        cm_prices = fetch_all_prices(list(cm_assets.keys()))
+        crypto_cache_path = os.path.join(PRICE_CACHE_DIR, "crypto_prices.parquet")
+        cm_prices = fetch_incremental_prices(
+            crypto_cache_path,
+            cm_assets,
+            fetch_all_prices,
+            is_crypto=True,
+        )
         df_cm = build_multi_tax_snapshot(cm_assets, cm_prices)
         cm_out = os.path.join(DATA_DIR, "crypto_snapshot.parquet")
         df_cm.to_parquet(cm_out, index=False, compression="snappy")
@@ -108,25 +264,36 @@ def main() -> None:
     # 2. Precompute Stocks (Wilshire 5000 + S&P 500 + Major ETFs)
     if not args.skip_stocks:
         t0 = time.time()
-        print(f"[Stocks] Building US equity universe (limit={args.stock_limit})...")
-        universe = dict(MAJOR_ETFS)
-        if args.stock_limit <= 550:
-            universe.update(get_sp500_universe())
+        if args.stock_limit <= 0:
+            print("[Stocks] Building ALL US equities & major ETFs universe...")
+            universe = get_all_us_stocks_universe()
         else:
-            universe.update(get_wilshire_5000_universe())
-            universe.update(get_sp500_universe())
+            print(f"[Stocks] Building US equity universe (limit={args.stock_limit})...")
+            universe = dict(MAJOR_ETFS)
+            if args.stock_limit <= 550:
+                universe.update(get_sp500_universe())
+            else:
+                universe.update(get_wilshire_5000_universe())
+                universe.update(get_sp500_universe())
 
-        # Trim to stock_limit while preserving ETFs + top ranked stocks
-        if len(universe) > args.stock_limit:
-            items = list(universe.items())[: args.stock_limit]
-            universe = dict(items)
+            # Trim to stock_limit while preserving ETFs + top ranked stocks
+            if len(universe) > args.stock_limit:
+                items = list(universe.items())[: args.stock_limit]
+                universe = dict(items)
 
         print(f"[Stocks] Fetching daily history (>= {STOCK_START_DATE}) for {len(universe)} stocks...")
         def _log_prog(step: int, total: int, msg: str) -> None:
             if step == 1 or step == total or step % 5 == 0:
                 print(f"  [Stocks] {step}/{total}: {msg}")
 
-        st_prices, src_counts = fetch_all_stock_prices(list(universe.keys()), progress_cb=_log_prog)
+        stocks_cache_path = os.path.join(PRICE_CACHE_DIR, "stocks_prices.parquet")
+        st_prices, src_counts = fetch_incremental_prices(
+            stocks_cache_path,
+            universe,
+            fetch_all_stock_prices,
+            is_crypto=False,
+            progress_cb=_log_prog,
+        )
         df_st = build_multi_tax_snapshot(
             universe,
             st_prices,
@@ -140,6 +307,11 @@ def main() -> None:
         meta["stocks_updated_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         meta["stocks_assets"] = n_st
         meta["stocks_sources"] = src_counts
+        meta["stock_universe"] = (
+            "All US Equities & Major ETFs"
+            if args.stock_limit <= 0
+            else f"Top {args.stock_limit} US Equities & Major ETFs"
+        )
 
 
     # 3. Precompute Mutual Funds (Flagship + SEC US Mutual Funds)
@@ -153,8 +325,13 @@ def main() -> None:
             if step == 1 or step == total or step % 5 == 0:
                 print(f"  [Mutual Funds] {step}/{total}: {msg}")
 
-        mf_prices, mf_src_counts = fetch_all_mutual_fund_prices(
-            list(mf_universe.keys()), progress_cb=_log_mf_prog
+        mf_cache_path = os.path.join(PRICE_CACHE_DIR, "mutual_funds_prices.parquet")
+        mf_prices, mf_src_counts = fetch_incremental_prices(
+            mf_cache_path,
+            mf_universe,
+            fetch_all_mutual_fund_prices,
+            is_crypto=False,
+            progress_cb=_log_mf_prog,
         )
         df_mf = build_multi_tax_snapshot(
             mf_universe,

@@ -128,7 +128,11 @@ def get_eligible_community_assets(min_samples: int = 2) -> dict[str, str]:
     return dict(sorted(eligible.items(), key=lambda kv: kv[0]))
 
 
-def _fetch_price_batch(assets: list[str], max_retries: int = 3) -> dict[str, pd.DataFrame]:
+def _fetch_price_batch(
+    assets: list[str],
+    max_retries: int = 3,
+    start_time: str | None = None,
+) -> dict[str, pd.DataFrame]:
     """Fetch daily PriceUSD history for a batch of assets with 429 backoff."""
     params: dict | None = {
         "assets": ",".join(a.lower() for a in assets),
@@ -136,6 +140,8 @@ def _fetch_price_batch(assets: list[str], max_retries: int = 3) -> dict[str, pd.
         "frequency": "1d",
         "page_size": 10000,
     }
+    if start_time:
+        params["start_time"] = start_time
     url: str | None = CM_TIMESERIES_URL
     rows: list[dict] = []
 
@@ -183,6 +189,7 @@ def fetch_all_prices(
     batch_size: int = 25,
     max_workers: int = 3,
     progress_cb: Callable[[int, int], None] | None = None,
+    start_time: str | None = None,
 ) -> dict[str, pd.DataFrame]:
     """Rate-limit-safe concurrent batch fetch of daily PriceUSD DataFrames."""
     batches = [assets[i : i + batch_size] for i in range(0, len(assets), batch_size)]
@@ -191,7 +198,7 @@ def fetch_all_prices(
     completed = 0
 
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futures = {pool.submit(_fetch_price_batch, b): b for b in batches}
+        futures = {pool.submit(_fetch_price_batch, b, 3, start_time): b for b in batches}
         for fut in as_completed(futures):
             try:
                 all_prices.update(fut.result())

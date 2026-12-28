@@ -25,8 +25,16 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Precompute all ~5,000 US stocks and CoinMetrics crypto
-        run: python scripts/precompute_data.py --stock-limit 5000 --mf-limit 2000
+      - name: Restore price history cache
+        uses: actions/cache@v4
+        with:
+          path: data/price_cache
+          key: ltcg-price-cache-${{ github.run_id }}
+          restore-keys: |
+            ltcg-price-cache-
+
+      - name: Precompute all US stocks, CoinMetrics crypto, and Mutual Funds
+        run: python scripts/precompute_data.py --stock-limit 0 --mf-limit 2000
 
       - name: Commit and push updated Parquet snapshots
         run: |

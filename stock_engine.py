@@ -243,7 +243,16 @@ def get_wilshire_5000_universe() -> dict[str, str]:
     return dict(get_ranked_us_equities()[0:5000])
 
 
-def _fetch_stooq_single(symbol: str) -> pd.DataFrame | None:
+def get_all_us_stocks_universe() -> dict[str, str]:
+    """Return all available US equities & major ETFs (no 5,000 cap)."""
+    universe: dict[str, str] = dict(MAJOR_ETFS)
+    universe.update(get_sp500_universe())
+    for sym, name in get_ranked_us_equities():
+        universe.setdefault(sym, name)
+    return universe
+
+
+def _fetch_stooq_single(symbol: str, start_date: str | None = None) -> pd.DataFrame | None:
     """Free keyless Stooq daily CSV fallback (no Yahoo rate limits)."""
     stooq_sym = f"{symbol.lower().replace('-', '.')}.us"
     url = f"https://stooq.com/q/d/l/?s={urllib.parse.quote(stooq_sym)}&i=d"
@@ -261,18 +270,21 @@ def _fetch_stooq_single(symbol: str) -> pd.DataFrame | None:
             }
         )
         out = out.dropna().drop_duplicates(subset=["date"], keep="last").sort_values("date")
-        out = out[(out["price"] > 0) & (out["date"] >= STOCK_START_TS)].set_index("date")
+        start_ts = pd.Timestamp(start_date) if start_date else STOCK_START_TS
+        out = out[(out["price"] > 0) & (out["date"] >= start_ts)].set_index("date")
         return out if not out.empty else None
     except Exception:
         return None
 
 
-def _fetch_yahoo_v8_single(symbol: str) -> pd.DataFrame | None:
-    """Direct Yahoo Finance v8 chart JSON fallback (daily history >= 1998-01-01)."""
+def _fetch_yahoo_v8_single(symbol: str, start_date: str | None = None) -> pd.DataFrame | None:
+    """Direct Yahoo Finance v8 chart JSON fallback (daily history >= start_date or 1942-01-01)."""
+    eff_start = start_date or STOCK_START_DATE
+    start_ts = pd.Timestamp(eff_start)
     params = {
         "interval": "1d",
         "events": "history",
-        "period1": int(pd.Timestamp(STOCK_START_DATE, tz="UTC").timestamp()),
+        "period1": int(pd.Timestamp(eff_start, tz="UTC").timestamp()),
         "period2": int(time.time()),
     }
     url = (
@@ -301,19 +313,24 @@ def _fetch_yahoo_v8_single(symbol: str) -> pd.DataFrame | None:
             }
         )
         out = out.dropna().drop_duplicates(subset=["date"], keep="last").sort_values("date")
-        out = out[(out["price"] > 0) & (out["date"] >= STOCK_START_TS)].set_index("date")
+        out = out[(out["price"] > 0) & (out["date"] >= start_ts)].set_index("date")
         return out if not out.empty else None
     except Exception:
         return None
 
 
-def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
-    """Download daily adjusted-close history (>= 1978-01-01) for a batch of tickers via yfinance."""
+def _download_yfinance_batch(
+    tickers: list[str],
+    start_date: str | None = None,
+) -> dict[str, pd.DataFrame]:
+    """Download daily adjusted-close history (>= start_date or 1942-01-01) for a batch of tickers via yfinance."""
     out: dict[str, pd.DataFrame] = {}
+    eff_start = start_date or STOCK_START_DATE
+    start_ts = pd.Timestamp(eff_start)
     try:
         data = yf.download(
             tickers=tickers,
-            start=STOCK_START_DATE,
+            start=eff_start,
             interval="1d",
             auto_adjust=True,
             group_by="ticker",
@@ -332,7 +349,7 @@ def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
                 df = pd.DataFrame({"price": pd.to_numeric(s, errors="coerce")})
                 df.index = pd.to_datetime(df.index).tz_localize(None).normalize()
                 df = df.dropna()
-                df = df[(df["price"] > 0) & (df.index >= STOCK_START_TS)].sort_index()
+                df = df[(df["price"] > 0) & (df.index >= start_ts)].sort_index()
                 if not df.empty:
                     out[sym] = df
         else:
@@ -347,7 +364,7 @@ def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
                 if s.empty:
                     continue
                 df = pd.DataFrame({"price": s.values}, index=pd.to_datetime(s.index).tz_localize(None).normalize())
-                df = df[(df["price"] > 0) & (df.index >= STOCK_START_TS)]
+                df = df[(df["price"] > 0) & (df.index >= start_ts)]
                 df = df[~df.index.duplicated(keep="last")].sort_index()
                 if not df.empty:
                     out[sym] = df
@@ -360,6 +377,7 @@ def fetch_all_stock_prices(
     tickers: list[str],
     batch_size: int | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    start_date: str | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
     """Fetch daily stock histories (>= 1978-01-01) using yfinance batches + Stooq/Yahoo v8 fallbacks.
 
@@ -378,7 +396,7 @@ def fetch_all_stock_prices(
 
     # Pass 1: Fast bulk yfinance downloads
     for idx, batch in enumerate(batches, start=1):
-        batch_res = _download_yfinance_batch(batch)
+        batch_res = _download_yfinance_batch(batch, start_date=start_date)
         all_prices.update(batch_res)
         source_counts["yfinance"] += len(batch_res)
         if progress_cb:
@@ -403,10 +421,10 @@ def fetch_all_stock_prices(
             )
 
         def _fallback_one(sym: str) -> tuple[str, pd.DataFrame | None, str]:
-            df_stq = _fetch_stooq_single(sym)
-            if df_stq is not None and len(df_stq) >= 370:
+            df_stq = _fetch_stooq_single(sym, start_date=start_date)
+            if df_stq is not None and (start_date is not None or len(df_stq) >= 370):
                 return sym, df_stq, "stooq"
-            df_yv8 = _fetch_yahoo_v8_single(sym)
+            df_yv8 = _fetch_yahoo_v8_single(sym, start_date=start_date)
             if df_yv8 is not None:
                 return sym, df_yv8, "yahoo_v8"
             return sym, df_stq, "stooq" if df_stq is not None else ""
@@ -473,10 +491,12 @@ def fetch_all_mutual_fund_prices(
     tickers: list[str],
     batch_size: int | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    start_date: str | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
-    """Fetch daily mutual fund histories (>= 1978-01-01) via fetch_all_stock_prices."""
+    """Fetch daily mutual fund histories (>= start_date or 1942-01-01) via fetch_all_stock_prices."""
     return fetch_all_stock_prices(
         tickers,
         batch_size=batch_size,
         progress_cb=progress_cb,
+        start_date=start_date,
     )
