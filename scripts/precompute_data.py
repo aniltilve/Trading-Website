@@ -23,7 +23,9 @@ sys.path.insert(0, ROOT)
 from ltcg_engine import (
     EQUITY_START_DATE,
     EXCLUDED_EQUITY_SELL_WINDOWS,
+    STALE_DAYS_THRESHOLD,
     build_summary_table,
+    partition_active_and_stale,
     fetch_all_prices,
     get_eligible_community_assets,
 )
@@ -232,6 +234,7 @@ def main() -> None:
 
     os.makedirs(DATA_DIR, exist_ok=True)
     meta_path = os.path.join(DATA_DIR, "metadata.json")
+    delisted_path = os.path.join(DATA_DIR, "delisted_stale_assets.json")
     meta = {}
     if os.path.exists(meta_path):
         try:
@@ -239,6 +242,17 @@ def main() -> None:
                 meta = json.load(f)
         except Exception:
             meta = {}
+
+    delisted = {"crypto": [], "stocks": [], "mutual_funds": []}
+    if os.path.exists(delisted_path):
+        try:
+            with open(delisted_path, "r", encoding="utf-8") as f:
+                prev_delisted = json.load(f)
+            for _k in ("crypto", "stocks", "mutual_funds"):
+                if isinstance(prev_delisted.get(_k), list):
+                    delisted[_k] = prev_delisted[_k]
+        except Exception:
+            pass
 
     # 1. Precompute Crypto (all eligible CoinMetrics Community assets)
     if not args.skip_crypto:
@@ -253,13 +267,19 @@ def main() -> None:
             fetch_all_prices,
             is_crypto=True,
         )
-        df_cm = build_multi_tax_snapshot(cm_assets, cm_prices)
+        active_cm_prices, cm_stale = partition_active_and_stale(
+            cm_assets, cm_prices, max_stale_days=STALE_DAYS_THRESHOLD
+        )
+        print(f"[Crypto] Active: {len(active_cm_prices)}, Stale/Delisted (> {STALE_DAYS_THRESHOLD}d): {len(cm_stale)}")
+        df_cm = build_multi_tax_snapshot(cm_assets, active_cm_prices)
         cm_out = os.path.join(DATA_DIR, "crypto_snapshot.parquet")
         df_cm.to_parquet(cm_out, index=False, compression="snappy")
         n_cm = int(df_cm[df_cm["Tax Rate"] == 15]["Asset"].nunique()) if not df_cm.empty else 0
         print(f"[Crypto] Saved {cm_out} ({n_cm} assets, {os.path.getsize(cm_out)/1024:.1f} KB) in {time.time()-t0:.1f}s")
         meta["crypto_updated_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         meta["crypto_assets"] = n_cm
+        meta["crypto_stale"] = len(cm_stale)
+        delisted["crypto"] = cm_stale
 
     # 2. Precompute Stocks (Wilshire 5000 + S&P 500 + Major ETFs)
     if not args.skip_stocks:
@@ -294,9 +314,13 @@ def main() -> None:
             is_crypto=False,
             progress_cb=_log_prog,
         )
+        active_st_prices, st_stale = partition_active_and_stale(
+            universe, st_prices, max_stale_days=STALE_DAYS_THRESHOLD
+        )
+        print(f"[Stocks] Active: {len(active_st_prices)}, Stale/Delisted (> {STALE_DAYS_THRESHOLD}d): {len(st_stale)}")
         df_st = build_multi_tax_snapshot(
             universe,
-            st_prices,
+            active_st_prices,
             excluded_sell_windows=EXCLUDED_EQUITY_SELL_WINDOWS,
             min_buy_date=EQUITY_START_DATE,
         )
@@ -306,6 +330,8 @@ def main() -> None:
         print(f"[Stocks] Saved {st_out} ({n_st} stocks, {os.path.getsize(st_out)/1024:.1f} KB) in {time.time()-t0:.1f}s | sources={src_counts}")
         meta["stocks_updated_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         meta["stocks_assets"] = n_st
+        meta["stocks_stale"] = len(st_stale)
+        delisted["stocks"] = st_stale
         meta["stocks_sources"] = src_counts
         meta["stock_universe"] = (
             "All US Equities & Major ETFs"
@@ -333,9 +359,13 @@ def main() -> None:
             is_crypto=False,
             progress_cb=_log_mf_prog,
         )
+        active_mf_prices, mf_stale = partition_active_and_stale(
+            mf_universe, mf_prices, max_stale_days=STALE_DAYS_THRESHOLD
+        )
+        print(f"[Mutual Funds] Active: {len(active_mf_prices)}, Stale/Delisted (> {STALE_DAYS_THRESHOLD}d): {len(mf_stale)}")
         df_mf = build_multi_tax_snapshot(
             mf_universe,
-            mf_prices,
+            active_mf_prices,
             excluded_sell_windows=EXCLUDED_EQUITY_SELL_WINDOWS,
             min_buy_date=EQUITY_START_DATE,
         )
@@ -348,6 +378,8 @@ def main() -> None:
         )
         meta["mutual_funds_updated_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         meta["mutual_funds_assets"] = n_mf
+        meta["mutual_funds_stale"] = len(mf_stale)
+        delisted["mutual_funds"] = mf_stale
         meta["mutual_funds_sources"] = mf_src_counts
 
     meta["mode_method"] = "half_sample_mode"
@@ -355,9 +387,16 @@ def main() -> None:
     meta["equity_start_date"] = EQUITY_START_DATE
     meta["excluded_equity_sell_windows"] = [[s, e] for s, e in EXCLUDED_EQUITY_SELL_WINDOWS]
     meta.pop("ltcg_windows", None)
+    meta["stale_days_threshold"] = STALE_DAYS_THRESHOLD
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
     print("Precompute complete:", meta)
+
+    delisted["updated_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    delisted["stale_days_threshold"] = STALE_DAYS_THRESHOLD
+    with open(delisted_path, "w", encoding="utf-8") as f:
+        json.dump(delisted, f, indent=2)
+    print(f"Updated {delisted_path}")
 
 
 if __name__ == "__main__":

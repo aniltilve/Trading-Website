@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 from datetime import date
@@ -15,6 +16,7 @@ import streamlit as st
 from ltcg_engine import (
     EQUITY_START_DATE,
     EXCLUDED_EQUITY_SELL_WINDOWS,
+    STALE_DAYS_THRESHOLD,
     analyze_ltcg_by_day,
     build_summary_table,
     completed_calendar_years,
@@ -38,6 +40,7 @@ CRYPTO_PARQUET = os.path.join(DATA_DIR, "crypto_snapshot.parquet")
 STOCKS_PARQUET = os.path.join(DATA_DIR, "stocks_snapshot.parquet")
 MUTUAL_FUNDS_PARQUET = os.path.join(DATA_DIR, "mutual_funds_snapshot.parquet")
 METADATA_PATH = os.path.join(DATA_DIR, "metadata.json")
+DELISTED_JSON = os.path.join(DATA_DIR, "delisted_stale_assets.json")
 
 st.set_page_config(
     page_title="Crypto & Stock LTCG Max Returns — Scanner",
@@ -92,18 +95,30 @@ def fmt_num(v, decimals: int = 2) -> str:
     return f"{r:.{decimals}f}".rstrip("0").rstrip(".")
 
 
+def fmt_price(v) -> str:
+    if pd.isna(v):
+        return ""
+    fv = float(v)
+    if fv == 0.0:
+        return "$" + "0.00"
+    if abs(fv) >= 0.01:
+        return "$" + f"{fv:,.2f}"
+    decimals = -int(math.floor(math.log10(abs(fv)))) + 2
+    return ("$" + f"{fv:.{decimals}f}").rstrip("0").rstrip(".")
+
+
 def _autofit_col_width(
     header: str,
     formatted_series: pd.Series | None = None,
-    min_px: int = 90,
-    max_px: int = 300,
+    min_px: int = 68,
+    max_px: int = 260,
 ) -> int:
-    max_len = len(header) + 3
+    max_len = len(header) + 1
     if formatted_series is not None and not formatted_series.empty:
         sample = formatted_series.iloc[:500].astype(str)
         if not sample.empty:
             max_len = max(max_len, int(sample.str.len().max()))
-    return int(min(max_px, max(min_px, round(max_len * 8.4 + 36))))
+    return int(min(max_px, max(min_px, round(max_len * 6.7 + 24))))
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -112,6 +127,17 @@ def load_snapshot_metadata(mtime: float) -> dict:
         return {}
     try:
         with open(METADATA_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_delisted_stale_assets(mtime: float) -> dict:
+    if not os.path.exists(DELISTED_JSON):
+        return {}
+    try:
+        with open(DELISTED_JSON, "r", encoding="utf-8") as f:
             return json.load(f)
     except Exception:
         return {}
@@ -489,6 +515,59 @@ for _dcol in ("Next Buy Date", "Next Sell Date", "History Start", "History End")
     if _dcol in df_all.columns:
         df_all[_dcol] = pd.to_datetime(df_all[_dcol], errors="coerce").dt.date
 
+_cat_key = (
+    "crypto"
+    if asset_class == "Crypto"
+    else ("mutual_funds" if asset_class == "Mutual Funds" else "stocks")
+)
+_delisted_mtime = os.path.getmtime(DELISTED_JSON) if os.path.exists(DELISTED_JSON) else 0.0
+_delisted_data = load_delisted_stale_assets(_delisted_mtime)
+_stale_records = list(_delisted_data.get(_cat_key, []))
+
+if "History End" in df_all.columns and not df_all.empty:
+    _days_stale = df_all["History End"].apply(
+        lambda d: (today - d).days if pd.notna(d) else 0
+    )
+    _is_stale = _days_stale > STALE_DAYS_THRESHOLD
+    if _is_stale.any():
+        _existing_stale_syms = {str(r.get("ticker", "")) for r in _stale_records}
+        for _, _srow in df_all.loc[_is_stale].iterrows():
+            _sym = str(_srow.get("Ticker", ""))
+            if _sym and _sym not in _existing_stale_syms:
+                _hs = _srow.get("History Start")
+                _he = _srow.get("History End")
+                _stale_records.append(
+                    {
+                        "ticker": _sym,
+                        "name": str(_srow.get("Name", _sym)),
+                        "history_start": _hs.isoformat() if pd.notna(_hs) else "",
+                        "history_end": _he.isoformat() if pd.notna(_he) else "",
+                        "days_stale": int((today - _he).days) if pd.notna(_he) else 0,
+                    }
+                )
+        df_all = df_all[~_is_stale].copy()
+        if df_all.empty:
+            st.warning(f"All matching {asset_class.lower()} were stale (> {STALE_DAYS_THRESHOLD} days since last price).")
+            st.stop()
+
+if _stale_records:
+    stale_df = pd.DataFrame(_stale_records).rename(
+        columns={
+            "ticker": "Ticker",
+            "name": "Name",
+            "history_start": "History Start",
+            "history_end": "History End",
+            "days_stale": "Days Stale",
+        }
+    )
+    for _sdcol in ("History Start", "History End"):
+        if _sdcol in stale_df.columns:
+            stale_df[_sdcol] = pd.to_datetime(stale_df[_sdcol], errors="coerce").dt.date
+    stale_df["Days Stale"] = pd.to_numeric(stale_df["Days Stale"], errors="coerce").fillna(0).astype(int)
+    stale_df = stale_df.drop_duplicates(subset=["Ticker"]).sort_values("Ticker").reset_index(drop=True)
+else:
+    stale_df = pd.DataFrame(columns=["Ticker", "Name", "History Start", "History End", "Days Stale"])
+
 _M = np.maximum(0.0, df_all["Modal After-Tax Return (%)"].to_numpy(dtype=float))
 _W = np.clip(df_all["Win Rate (%)"].to_numpy(dtype=float) / 100.0, 0.0, 1.0)
 _N = np.maximum(1.0, df_all["Number of Cycles Tested"].to_numpy(dtype=float))
@@ -591,7 +670,7 @@ column_order = [
 visible_cols = [c for c in column_order if c in filtered.columns]
 display_df = filtered[visible_cols].copy()
 
-_fmt_price = lambda v: "" if pd.isna(v) else ("$" + f"{float(v):,.2f}")
+_fmt_price = fmt_price
 _fmt_hold = lambda v: fmt_num(v, 1)
 _fmt_score = lambda v: fmt_num(v, 2)
 
@@ -608,8 +687,8 @@ styled_df = display_df.style.format(
 )
 
 _w = {
-    "Ticker": _autofit_col_width("Ticker", display_df["Ticker"] if "Ticker" in display_df else None, min_px=90, max_px=160),
-    "Name": _autofit_col_width("Name", display_df["Name"] if "Name" in display_df else None, min_px=140, max_px=280),
+    "Ticker": _autofit_col_width("Ticker", display_df["Ticker"] if "Ticker" in display_df else None, min_px=68, max_px=140),
+    "Name": _autofit_col_width("Name", display_df["Name"] if "Name" in display_df else None, min_px=120, max_px=260),
     "Next Buy Date": _autofit_col_width("Next Buy Date", pd.Series(["12/31/2026"])),
     "Days Until Buy": _autofit_col_width("Days Until Buy", display_df["Days Until Buy"].astype(str) if "Days Until Buy" in display_df else None),
     "Next Sell Date": _autofit_col_width("Next Sell Date", pd.Series(["12/31/2027"])),
@@ -665,6 +744,33 @@ st.download_button(
     file_name=f"{csv_prefix}_ltcg_optimal_dates_{today.isoformat()}.csv",
     mime="text/csv",
 )
+
+with st.expander(
+    f"Delisted / Stale Assets Excluded (> {STALE_DAYS_THRESHOLD} days since last price) — {len(stale_df)} {asset_class.lower()}",
+    expanded=False,
+):
+    if stale_df.empty:
+        st.info(f"No stale or delisted {asset_class.lower()} found (> {STALE_DAYS_THRESHOLD} days since last price).")
+    else:
+        st.dataframe(
+            stale_df[["Ticker", "Name", "History Start", "History End", "Days Stale"]],
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "Ticker": st.column_config.TextColumn("Ticker"),
+                "Name": st.column_config.TextColumn("Name"),
+                "History Start": st.column_config.DateColumn("History Start", format="MM/DD/YYYY"),
+                "History End": st.column_config.DateColumn("History End", format="MM/DD/YYYY"),
+                "Days Stale": st.column_config.NumberColumn("Days Stale", format="%d"),
+            },
+        )
+        st.download_button(
+            "Download Delisted / Stale Assets as CSV",
+            data=stale_df.to_csv(index=False).encode("utf-8"),
+            file_name=f"{csv_prefix}_delisted_stale_{today.isoformat()}.csv",
+            mime="text/csv",
+            key=f"dl_stale_{csv_prefix}",
+        )
 
 if not filtered.empty:
     st.divider()

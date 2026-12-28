@@ -1,6 +1,6 @@
 {
-  "crypto_updated_utc": "2026-12-28 21:49 UTC",
-  "crypto_assets": 558,
+  "crypto_updated_utc": "2026-12-28 23:18 UTC",
+  "crypto_assets": 464,
   "stocks_updated_utc": "2026-12-28 21:59 UTC",
   "stocks_assets": 4822,
   "stocks_sources": {
@@ -25,5 +25,7 @@
     ]
   ],
   "mode_method": "half_sample_mode",
-  "stock_universe": "All US Equities & Major ETFs"
+  "stock_universe": "All US Equities & Major ETFs",
+  "crypto_stale": 94,
+  "stale_days_threshold": 30
 }

@@ -19,6 +19,7 @@ from coinmetrics.api_client import CoinMetricsClient
 CM_TIMESERIES_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
 
 EQUITY_START_DATE = "1942-01-01"
+STALE_DAYS_THRESHOLD = 30
 EXCLUDED_EQUITY_SELL_WINDOWS: tuple[tuple[str, str], ...] = (
     ("1997-07-29", "1997-12-31"),  # Mandatory 18-month holding period for sales
 )
@@ -445,6 +446,40 @@ def analyze_ltcg_by_day(
     return best_stats, summary
 
 
+
+def partition_active_and_stale(
+    assets_map: dict[str, str],
+    prices_map: dict[str, pd.DataFrame],
+    ref_date: date | None = None,
+    max_stale_days: int = STALE_DAYS_THRESHOLD,
+) -> tuple[dict[str, pd.DataFrame], list[dict]]:
+    """Split prices_map into active assets and stale/delisted assets (> max_stale_days old)."""
+    ref_d = ref_date or date.today()
+    active_prices: dict[str, pd.DataFrame] = {}
+    stale_list: list[dict] = []
+    for sym, df in prices_map.items():
+        if df is None or df.empty:
+            continue
+        idx = pd.to_datetime(df.index)
+        first_d = idx.min().date()
+        last_d = idx.max().date()
+        days_stale = int((ref_d - last_d).days)
+        if days_stale > max_stale_days:
+            stale_list.append(
+                {
+                    "ticker": sym,
+                    "name": assets_map.get(sym, sym),
+                    "history_start": first_d.isoformat(),
+                    "history_end": last_d.isoformat(),
+                    "days_stale": days_stale,
+                }
+            )
+        else:
+            active_prices[sym] = df
+    stale_list.sort(key=lambda r: r["ticker"])
+    return active_prices, stale_list
+
+
 def build_summary_table(
     assets_map: dict[str, str],
     prices_map: dict[str, pd.DataFrame],
@@ -454,9 +489,17 @@ def build_summary_table(
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
+    max_stale_days: int | None = STALE_DAYS_THRESHOLD,
 ) -> pd.DataFrame:
     """Build the full sortable table of optimal LTCG buy/sell dates across all assets."""
     today = ref_date or date.today()
+    if max_stale_days is not None:
+        prices_map, _ = partition_active_and_stale(
+            assets_map,
+            prices_map,
+            ref_date=today,
+            max_stale_days=max_stale_days,
+        )
     rows: list[dict] = []
 
     for sym, full_name in assets_map.items():
