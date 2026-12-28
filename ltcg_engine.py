@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date
+from datetime import date, timedelta
 from typing import Callable
 
 import numpy as np
@@ -18,10 +18,9 @@ from coinmetrics.api_client import CoinMetricsClient
 
 CM_TIMESERIES_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
 
-LTCG_EQUITY_WINDOWS: tuple[tuple[str, str | None], ...] = (
-    ("1978-01-01", "1984-06-22"),  # Tax Reform Act of 1976
-    ("1988-01-01", "1997-07-28"),  # Deficit Reduction Act of 1984
-    ("1998-01-01", None),          # IRS Restructuring and Reform Act of 1998
+EQUITY_START_DATE = "1942-01-01"
+EXCLUDED_EQUITY_SELL_WINDOWS: tuple[tuple[str, str], ...] = (
+    ("1997-07-29", "1997-12-31"),  # Mandatory 18-month holding period for sales
 )
 
 # Precompute (is_leap, doy) -> "MM-DD" lookup tables for fast O(1) formatting
@@ -42,14 +41,9 @@ def completed_calendar_years(start_d: date, end_d: date) -> int:
 
 
 def max_equity_ltcg_cycles(ref_date: date | None = None) -> int:
-    """Total completed calendar-year LTCG cycles across all historical US equity 1-year windows."""
+    """Total completed calendar-year LTCG cycles from 1942-01-01 to ref_date."""
     today = ref_date or date.today()
-    total = 0
-    for w_start, w_end in LTCG_EQUITY_WINDOWS:
-        s_d = date.fromisoformat(w_start)
-        e_d = date.fromisoformat(w_end) if w_end is not None else today
-        total += completed_calendar_years(s_d, min(e_d, today))
-    return total
+    return completed_calendar_years(date.fromisoformat(EQUITY_START_DATE), today)
 
 
 def get_bitcoin_years() -> int:
@@ -183,15 +177,42 @@ def fetch_all_prices(
     return all_prices
 
 
+def irs_ltcg_min_sell_date(buy_d: date) -> date:
+    """Exact earliest IRS LTCG sell date per IRC §1222(3) & Rev. Rul. 66-7."""
+    if buy_d.month == 2 and buy_d.day >= 28:
+        return date(buy_d.year + 1, 3, 1)
+    return date(buy_d.year + 1, buy_d.month, buy_d.day) + timedelta(days=1)
+
+
+def irs_ltcg_min_sell_dates_np(buy_dates_d: np.ndarray) -> np.ndarray:
+    """Vectorized earliest IRS LTCG sell date for datetime64[D] array (IRC §1222(3) & Rev. Rul. 66-7)."""
+    y_m = buy_dates_d.astype("datetime64[M]")
+    y_y = buy_dates_d.astype("datetime64[Y]")
+    year = y_y.astype(np.int64) + 1970
+    month = (y_m - y_y.astype("datetime64[M]")).astype(np.int64) + 1
+    day = (buy_dates_d - y_m.astype("datetime64[D]")).astype(np.int64) + 1
+
+    is_leap_y = (year % 4 == 0) & ((year % 100 != 0) | (year % 400 == 0))
+    y1 = year + 1
+    is_leap_y1 = (y1 % 4 == 0) & ((y1 % 100 != 0) | (y1 % 400 == 0))
+
+    crosses_feb29 = (
+        (is_leap_y & ((month < 2) | ((month == 2) & (day <= 28))))
+        | (is_leap_y1 & ((month >= 3) | ((month == 2) & (day == 28))))
+    )
+    delta_days = np.where(crosses_feb29, 367, 366).astype("timedelta64[D]")
+    return buy_dates_d + delta_days
+
+
 def compute_next_buy_sell_dates(buy_mmdd: str, ref_date: date | None = None) -> tuple[date, date, int]:
-    """Compute upcoming buy date, earliest IRS LTCG sell date (+1yr+1d), and days until buy."""
+    """Compute upcoming buy date, earliest IRS LTCG sell date, and days until buy."""
     today = ref_date or date.today()
     month, day = (int(x) for x in buy_mmdd.split("-"))
     candidate = date(today.year, month, day)
     if candidate < today:
         candidate = date(today.year + 1, month, day)
 
-    next_sell = (pd.Timestamp(candidate) + pd.DateOffset(years=1) + pd.Timedelta(days=1)).date()
+    next_sell = irs_ltcg_min_sell_date(candidate)
     days_until = (candidate - today).days
     return candidate, next_sell, days_until
 
@@ -211,6 +232,8 @@ def analyze_ltcg_by_day(
     min_samples: int = 3,
     decay_lambda: float = 0.95,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
+    excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
+    min_buy_date: str | None = None,
 ) -> tuple[dict, pd.DataFrame]:
     """Vectorized calendar-grid IRS minimum-hold LTCG return optimizer across all MM-DD buy days."""
     if df.empty or len(df) < 370:
@@ -221,6 +244,10 @@ def analyze_ltcg_by_day(
     n = len(all_dates_d)
 
     start_d = all_dates_d[0]
+    if min_buy_date is not None:
+        min_buy_d = np.datetime64(min_buy_date, "D")
+        if min_buy_d > start_d:
+            start_d = min_buy_d
     end_d = all_dates_d[-1]
     end_cap_ts = pd.Timestamp(end_d) - pd.DateOffset(years=1)
     end_cap_d = np.datetime64(end_cap_ts.date(), "D")
@@ -258,14 +285,10 @@ def analyze_ltcg_by_day(
     actual_buy = actual_buy[close_enough]
     buy_prices = prices[buy_idx[close_enough]]
 
-    # Exact vectorized earliest IRS LTCG sell date: actual_buy + 1 calendar year + 1 day
-    ab_y, ab_leap, ab_doy = _doy_and_leap(actual_buy)
-    y1 = ab_y + 1
-    y1_leap = (y1 % 4 == 0) & ((y1 % 100 != 0) | (y1 % 400 == 0))
-    add_days = 366 + (((ab_leap & (ab_doy < 59)) | (y1_leap & (ab_doy >= 59))).astype(np.int64))
-    target_sell = actual_buy + add_days.astype("timedelta64[D]")
+    # Exact vectorized earliest IRS LTCG sell date per IRC §1222(3) & Rev. Rul. 66-7
+    min_sell_dates = irs_ltcg_min_sell_dates_np(actual_buy)
 
-    sell_idx = np.searchsorted(all_dates_d, target_sell, side="left")
+    sell_idx = np.searchsorted(all_dates_d, min_sell_dates, side="left")
     in_bounds = (sell_idx < n) & (buy_prices > 0)
     if not np.any(in_bounds):
         return {}, pd.DataFrame()
@@ -275,12 +298,21 @@ def analyze_ltcg_by_day(
     cal_doy = cal_doy[in_bounds]
     actual_buy = actual_buy[in_bounds]
     buy_prices = buy_prices[in_bounds]
+    min_sell_dates = min_sell_dates[in_bounds]
     sell_idx = sell_idx[in_bounds]
     sell_dates = all_dates_d[sell_idx]
     sell_prices = prices[sell_idx]
 
     hold_days = (sell_dates - actual_buy).astype(np.int64)
-    valid_hold = (hold_days > 365) & (hold_days <= 395)
+    valid_hold = (sell_dates >= min_sell_dates) & (hold_days <= 395)
+    if min_buy_date is not None:
+        valid_hold &= actual_buy >= np.datetime64(min_buy_date, "D")
+    if excluded_sell_windows is not None:
+        for ex_start, ex_end in excluded_sell_windows:
+            in_ex = (sell_dates >= np.datetime64(ex_start, "D")) & (
+                sell_dates <= np.datetime64(ex_end, "D")
+            )
+            valid_hold &= ~in_ex
     if valid_windows is not None:
         win_mask = np.zeros(len(actual_buy), dtype=bool)
         for w_start, w_end in valid_windows:
@@ -391,6 +423,8 @@ def build_summary_table(
     ref_date: date | None = None,
     decay_lambda: float = 0.95,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
+    excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
+    min_buy_date: str | None = None,
 ) -> pd.DataFrame:
     """Build the full sortable table of optimal LTCG buy/sell dates across all assets."""
     today = ref_date or date.today()
@@ -406,6 +440,8 @@ def build_summary_table(
             min_samples=min_samples,
             decay_lambda=decay_lambda,
             valid_windows=valid_windows,
+            excluded_sell_windows=excluded_sell_windows,
+            min_buy_date=min_buy_date,
         )
         if not best:
             continue

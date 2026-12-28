@@ -21,7 +21,7 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-STOCK_START_DATE = "1978-01-01"
+STOCK_START_DATE = "1942-01-01"
 STOCK_START_TS = pd.Timestamp(STOCK_START_DATE)
 
 SP500_CSV_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"

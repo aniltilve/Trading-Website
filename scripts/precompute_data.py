@@ -21,7 +21,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from ltcg_engine import (
-    LTCG_EQUITY_WINDOWS,
+    EQUITY_START_DATE,
+    EXCLUDED_EQUITY_SELL_WINDOWS,
     build_summary_table,
     fetch_all_prices,
     get_eligible_community_assets,
@@ -46,6 +47,8 @@ def build_multi_tax_snapshot(
     prices_map: dict[str, pd.DataFrame],
     decay_lambda: float = DEFAULT_LAMBDA,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
+    excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
+    min_buy_date: str | None = None,
 ) -> pd.DataFrame:
     frames: list[pd.DataFrame] = []
     for tax in TAX_RATES:
@@ -56,6 +59,8 @@ def build_multi_tax_snapshot(
             min_samples=2,
             decay_lambda=decay_lambda,
             valid_windows=valid_windows,
+            excluded_sell_windows=excluded_sell_windows,
+            min_buy_date=min_buy_date,
         )
         if not df.empty:
             df["Tax Rate"] = int(round(tax * 100))
@@ -129,7 +134,8 @@ def main() -> None:
             universe,
             st_prices,
             decay_lambda=DEFAULT_LAMBDA,
-            valid_windows=LTCG_EQUITY_WINDOWS,
+            excluded_sell_windows=EXCLUDED_EQUITY_SELL_WINDOWS,
+            min_buy_date=EQUITY_START_DATE,
         )
         st_out = os.path.join(DATA_DIR, "stocks_snapshot.parquet")
         df_st.to_parquet(st_out, index=False, compression="snappy")
@@ -158,7 +164,8 @@ def main() -> None:
             mf_universe,
             mf_prices,
             decay_lambda=DEFAULT_LAMBDA,
-            valid_windows=LTCG_EQUITY_WINDOWS,
+            excluded_sell_windows=EXCLUDED_EQUITY_SELL_WINDOWS,
+            min_buy_date=EQUITY_START_DATE,
         )
         mf_out = os.path.join(DATA_DIR, "mutual_funds_snapshot.parquet")
         df_mf.to_parquet(mf_out, index=False, compression="snappy")
@@ -173,7 +180,9 @@ def main() -> None:
 
     meta["decay_lambda"] = DEFAULT_LAMBDA
     meta["stock_start_date"] = STOCK_START_DATE
-    meta["ltcg_windows"] = [[s, e] for s, e in LTCG_EQUITY_WINDOWS]
+    meta["equity_start_date"] = EQUITY_START_DATE
+    meta["excluded_equity_sell_windows"] = [[s, e] for s, e in EXCLUDED_EQUITY_SELL_WINDOWS]
+    meta.pop("ltcg_windows", None)
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
     print("Precompute complete:", meta)

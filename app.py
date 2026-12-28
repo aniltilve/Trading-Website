@@ -13,7 +13,8 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from ltcg_engine import (
-    LTCG_EQUITY_WINDOWS,
+    EQUITY_START_DATE,
+    EXCLUDED_EQUITY_SELL_WINDOWS,
     analyze_ltcg_by_day,
     build_summary_table,
     completed_calendar_years,
@@ -165,7 +166,8 @@ def cached_summary_table(
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
     cache_ver: str = "v7_parquet",
-    valid_windows: tuple[tuple[str, str | None], ...] | None = None,
+    excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
+    min_buy_date: str | None = None,
 ) -> pd.DataFrame:
     return build_summary_table(
         assets_map=_assets_map,
@@ -174,7 +176,8 @@ def cached_summary_table(
         min_samples=min_samples,
         decay_lambda=decay_lambda,
         ref_date=date.fromisoformat(ref_date_iso),
-        valid_windows=valid_windows,
+        excluded_sell_windows=excluded_sell_windows,
+        min_buy_date=min_buy_date,
     )
 
 
@@ -212,7 +215,8 @@ snapshot_lambda = float(metadata.get("decay_lambda", 0.95))
 
 with st.sidebar:
     asset_class = st.radio("Asset Class", ["Crypto", "Stocks", "Mutual Funds"], index=0, horizontal=True)
-    valid_windows = None if asset_class == "Crypto" else LTCG_EQUITY_WINDOWS
+    excluded_sell_windows = None if asset_class == "Crypto" else EXCLUDED_EQUITY_SELL_WINDOWS
+    min_buy_date = None if asset_class == "Crypto" else EQUITY_START_DATE
 
     custom_tickers_raw = ""
     if asset_class in ("Stocks", "Mutual Funds"):
@@ -330,7 +334,8 @@ if use_snapshot:
                     min_samples=min_samples,
                     decay_lambda=decay_lambda,
                     ref_date=today,
-                    valid_windows=valid_windows,
+                    excluded_sell_windows=excluded_sell_windows,
+                    min_buy_date=min_buy_date,
                 )
                 prices_map.update(extra_prices)
                 if not df_extra.empty:
@@ -345,7 +350,7 @@ if use_snapshot:
             universe_desc = "US Equities & Major ETFs"
         caption_text = (
             f"Precomputed nightly snapshot ({universe_desc}) \u00b7 Updated: {updated_str} \u00b7 "
-            f"Start >= {STOCK_START_DATE} \u00b7 Statutory LTCG windows: 1978\u20131984, 1988\u20131997, 1998\u2013present \u00b7 "
+            f"Start >= {STOCK_START_DATE} \u00b7 Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
             f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()}"
         )
 
@@ -384,7 +389,7 @@ else:
         src_breakdown = ", ".join(f"{k}: {v}" for k, v in source_counts.items())
         caption_text = (
             f"Live Mutual Fund fetch ({len(asset_list):,d} funds) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
-            f"Statutory LTCG windows: 1978\u20131984, 1988\u20131997, 1998\u2013present \u00b7 "
+            f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
             f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()} \u00b7 "
             f"Sources ({src_breakdown})"
         )
@@ -406,7 +411,7 @@ else:
         src_breakdown = ", ".join(f"{k}: {v}" for k, v in source_counts.items())
         caption_text = (
             f"Live Stock fetch ({len(asset_list):,d} tickers) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
-            f"Statutory LTCG windows: 1978\u20131984, 1988\u20131997, 1998\u2013present \u00b7 "
+            f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
             f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()} \u00b7 "
             f"Sources ({src_breakdown})"
         )
@@ -422,8 +427,9 @@ else:
             ref_date_iso=today.isoformat(),
             _assets_map=assets_map,
             _prices_map=prices_map,
-            cache_ver="v7_parquet",
-            valid_windows=valid_windows,
+            cache_ver="v9_parquet",
+            excluded_sell_windows=excluded_sell_windows,
+            min_buy_date=min_buy_date,
         )
 
 if df_all.empty:
@@ -550,7 +556,8 @@ if not filtered.empty:
             ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
             decay_lambda=decay_lambda,
-            valid_windows=valid_windows,
+            excluded_sell_windows=excluded_sell_windows,
+            min_buy_date=min_buy_date,
         )
         if not all_days_df.empty:
             colors = ["#00C896" if d == best_row["buy_day"] else "#2962FF" for d in all_days_df["buy_day"]]
