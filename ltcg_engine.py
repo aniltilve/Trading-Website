@@ -18,6 +18,12 @@ from coinmetrics.api_client import CoinMetricsClient
 
 CM_TIMESERIES_URL = "https://community-api.coinmetrics.io/v4/timeseries/asset-metrics"
 
+LTCG_EQUITY_WINDOWS: tuple[tuple[str, str | None], ...] = (
+    ("1978-01-01", "1984-06-22"),  # Tax Reform Act of 1976
+    ("1988-01-01", "1997-07-28"),  # Deficit Reduction Act of 1984
+    ("1998-01-01", None),          # IRS Restructuring and Reform Act of 1998
+)
+
 # Precompute (is_leap, doy) -> "MM-DD" lookup tables for fast O(1) formatting
 def _build_mmdd_tables() -> tuple[np.ndarray, np.ndarray]:
     non_leap = pd.date_range("2023-01-01", "2023-12-31", freq="D").strftime("%m-%d").to_numpy()
@@ -33,6 +39,17 @@ def completed_calendar_years(start_d: date, end_d: date) -> int:
     if end_d <= start_d:
         return 0
     return max(0, (end_d.year - start_d.year) - ((end_d.month, end_d.day) < (start_d.month, start_d.day)))
+
+
+def max_equity_ltcg_cycles(ref_date: date | None = None) -> int:
+    """Total completed calendar-year LTCG cycles across all historical US equity 1-year windows."""
+    today = ref_date or date.today()
+    total = 0
+    for w_start, w_end in LTCG_EQUITY_WINDOWS:
+        s_d = date.fromisoformat(w_start)
+        e_d = date.fromisoformat(w_end) if w_end is not None else today
+        total += completed_calendar_years(s_d, min(e_d, today))
+    return total
 
 
 def get_bitcoin_years() -> int:
@@ -193,6 +210,7 @@ def analyze_ltcg_by_day(
     ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
     decay_lambda: float = 0.95,
+    valid_windows: tuple[tuple[str, str | None], ...] | None = None,
 ) -> tuple[dict, pd.DataFrame]:
     """Vectorized calendar-grid IRS minimum-hold LTCG return optimizer across all MM-DD buy days."""
     if df.empty or len(df) < 370:
@@ -263,6 +281,14 @@ def analyze_ltcg_by_day(
 
     hold_days = (sell_dates - actual_buy).astype(np.int64)
     valid_hold = (hold_days > 365) & (hold_days <= 395)
+    if valid_windows is not None:
+        win_mask = np.zeros(len(actual_buy), dtype=bool)
+        for w_start, w_end in valid_windows:
+            m = actual_buy >= np.datetime64(w_start, "D")
+            if w_end is not None:
+                m &= sell_dates <= np.datetime64(w_end, "D")
+            win_mask |= m
+        valid_hold &= win_mask
     if not np.any(valid_hold):
         return {}, pd.DataFrame()
 
@@ -364,6 +390,7 @@ def build_summary_table(
     min_samples: int = 3,
     ref_date: date | None = None,
     decay_lambda: float = 0.95,
+    valid_windows: tuple[tuple[str, str | None], ...] | None = None,
 ) -> pd.DataFrame:
     """Build the full sortable table of optimal LTCG buy/sell dates across all assets."""
     today = ref_date or date.today()
@@ -378,6 +405,7 @@ def build_summary_table(
             ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
             decay_lambda=decay_lambda,
+            valid_windows=valid_windows,
         )
         if not best:
             continue

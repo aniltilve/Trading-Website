@@ -1,7 +1,7 @@
 """
 Multi-API Stock History Engine (yfinance primary + Stooq & Yahoo v8 fallbacks)
 ==============================================================================
-Fetches daily adjusted-close history (from 1998-01-01 onward) for US stocks & ETFs
+Fetches daily adjusted-close history (from 1978-01-01 onward) for US stocks & ETFs
 using batched `yfinance` downloads, with automatic fallback to Stooq's free
 public CSV endpoint and Yahoo Finance v8 chart JSON to avoid rate limits.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -20,13 +21,96 @@ import pandas as pd
 import requests
 import yfinance as yf
 
-STOCK_START_DATE = "1998-01-01"
+STOCK_START_DATE = "1978-01-01"
 STOCK_START_TS = pd.Timestamp(STOCK_START_DATE)
 
 SP500_CSV_URL = "https://raw.githubusercontent.com/datasets/s-and-p-500-companies/main/data/constituents.csv"
 NASDAQ_TRADED_URL = "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqtraded.txt"
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_HEADERS = {"User-Agent": "ForsyteResearch contact@forsyte.io"}
+
+SEC_MF_URL = "https://www.sec.gov/files/company_tickers_mf.json"
+
+FLAGSHIP_MUTUAL_FUNDS: dict[str, str] = {
+    # Vanguard
+    "VFINX": "Vanguard 500 Index Fund Investor",
+    "VFIAX": "Vanguard 500 Index Fund Admiral",
+    "VTSAX": "Vanguard Total Stock Market Index Admiral",
+    "VTSMX": "Vanguard Total Stock Market Index Investor",
+    "VWELX": "Vanguard Wellington Fund Investor",
+    "VWINX": "Vanguard Wellesley Income Fund Investor",
+    "VGHCX": "Vanguard Health Care Fund Investor",
+    "VBMFX": "Vanguard Total Bond Market Index Investor",
+    "VBTLX": "Vanguard Total Bond Market Index Admiral",
+    "VWUSX": "Vanguard U.S. Growth Fund Investor",
+    "VWIGX": "Vanguard International Growth Fund Investor",
+    "VWNDX": "Vanguard Windsor Fund Investor",
+    "VEXPX": "Vanguard Explorer Fund Investor",
+    "VSEQX": "Vanguard Strategic Equity Fund",
+    "VGSTX": "Vanguard STAR Fund",
+    "VIMAX": "Vanguard Mid-Cap Index Fund Admiral",
+    "VSMAX": "Vanguard Small-Cap Index Fund Admiral",
+    "VTIAX": "Vanguard Total International Stock Index Admiral",
+    "VIGAX": "Vanguard Growth Index Fund Admiral",
+    "VVIAX": "Vanguard Value Index Fund Admiral",
+    # Fidelity
+    "FMAGX": "Fidelity Magellan Fund",
+    "FCNTX": "Fidelity Contrafund",
+    "FXAIX": "Fidelity 500 Index Fund",
+    "FSKAX": "Fidelity Total Market Index Fund",
+    "FBGRX": "Fidelity Blue Chip Growth Fund",
+    "FDGRX": "Fidelity Growth Company Fund",
+    "FSELX": "Fidelity Select Semiconductors Portfolio",
+    "FSPTX": "Fidelity Select Technology Portfolio",
+    "FBALX": "Fidelity Balanced Fund",
+    "FPURX": "Fidelity Puritan Fund",
+    "FLPSX": "Fidelity Low-Priced Stock Fund",
+    "FEQIX": "Fidelity Equity-Income Fund",
+    "FFIDX": "Fidelity Fund",
+    "FDGFX": "Fidelity Dividend Growth Fund",
+    "FTRNX": "Fidelity Trend Fund",
+    "FSCSX": "Fidelity Select Software & IT Services",
+    # T. Rowe Price
+    "PRGFX": "T. Rowe Price Growth Stock Fund",
+    "PRNHX": "T. Rowe Price New Horizons Fund",
+    "PRWCX": "T. Rowe Price Capital Appreciation Fund",
+    "PRHSX": "T. Rowe Price Health Sciences Fund",
+    "TRBCX": "T. Rowe Price Blue Chip Growth Fund",
+    "PRFDX": "T. Rowe Price Equity Income Fund",
+    "PRIDX": "T. Rowe Price International Discovery Fund",
+    "PRDMX": "T. Rowe Price Diversified Mid-Cap Growth Fund",
+    "PRBLX": "Parnassus Core Equity Fund Investor",
+    # American Funds
+    "AGTHX": "American Funds Growth Fund of America A",
+    "AWSHX": "American Funds Washington Mutual Investors A",
+    "AIVSX": "American Funds Investment Co of America A",
+    "AMCPX": "American Funds AMCAP Fund A",
+    "ANWPX": "American Funds New Perspective Fund A",
+    "ABALX": "American Funds American Balanced Fund A",
+    "CAIBX": "American Funds Capital Income Builder A",
+    "CWGIX": "American Funds Capital World Growth & Income A",
+    "AEPGX": "American Funds EuroPacific Growth Fund A",
+    "AMRMX": "American Funds American Mutual Fund A",
+    "SMCZX": "American Funds SMALLCAP World Fund A",
+    # Dodge & Cox
+    "DODGX": "Dodge & Cox Stock Fund",
+    "DODFX": "Dodge & Cox International Stock Fund",
+    "DODBX": "Dodge & Cox Balanced Fund",
+    "DODIX": "Dodge & Cox Income Fund",
+    # Schwab
+    "SWPPX": "Schwab S&P 500 Index Fund",
+    "SWTSX": "Schwab Total Stock Market Index Fund",
+    "SWISX": "Schwab International Index Fund",
+    # PIMCO
+    "PTTRX": "PIMCO Total Return Fund Institutional",
+    "PIMIX": "PIMCO Income Fund Institutional",
+    # Oakmark
+    "OAKMX": "Oakmark Fund Investor",
+    "OAKLX": "Oakmark Select Fund Investor",
+    "OAKBX": "Oakmark Equity and Income Fund Investor",
+}
+
+_MF_TICKER_RE = re.compile(r"^[A-Z]{4}X$")
 
 MAJOR_ETFS: dict[str, str] = {
     "SPY": "SPDR S&P 500 ETF",
@@ -224,7 +308,7 @@ def _fetch_yahoo_v8_single(symbol: str) -> pd.DataFrame | None:
 
 
 def _download_yfinance_batch(tickers: list[str]) -> dict[str, pd.DataFrame]:
-    """Download daily adjusted-close history (>= 1998-01-01) for a batch of tickers via yfinance."""
+    """Download daily adjusted-close history (>= 1978-01-01) for a batch of tickers via yfinance."""
     out: dict[str, pd.DataFrame] = {}
     try:
         data = yf.download(
@@ -277,7 +361,7 @@ def fetch_all_stock_prices(
     batch_size: int | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
-    """Fetch daily stock histories (>= 1998-01-01) using yfinance batches + Stooq/Yahoo v8 fallbacks.
+    """Fetch daily stock histories (>= 1978-01-01) using yfinance batches + Stooq/Yahoo v8 fallbacks.
 
     Auto-sizes batches (100 for >600 tickers, 50 otherwise) and bounds fallback requests
     to avoid stalling large 2,000-5,000 stock scans on delisted micro-caps.
@@ -340,3 +424,59 @@ def fetch_all_stock_prices(
         progress_cb(total_steps, total_steps, f"Completed ({len(all_prices)}/{len(tickers)} stocks loaded in {elapsed:.1f}s)")
 
     return all_prices, source_counts
+
+
+def get_mutual_funds_universe(limit: int = 2000) -> dict[str, str]:
+    """Return flagship US mutual funds plus deduplicated SEC mutual fund tickers (1 per seriesId)."""
+    universe: dict[str, str] = dict(FLAGSHIP_MUTUAL_FUNDS)
+    if limit <= len(universe):
+        return dict(list(universe.items())[:limit])
+
+    try:
+        resp = requests.get(SEC_MF_URL, headers=SEC_HEADERS, timeout=20)
+        resp.raise_for_status()
+        payload = resp.json()
+        fields = payload.get("fields") or []
+        rows = payload.get("data") or []
+        idx_series = fields.index("seriesId") if "seriesId" in fields else 1
+        idx_sym = fields.index("symbol") if "symbol" in fields else 3
+
+        seen_series: set[str] = {
+            str(row[idx_series] or "").strip()
+            for row in rows
+            if len(row) > max(idx_series, idx_sym)
+            and str(row[idx_sym] or "").strip().upper() in universe
+            and row[idx_series]
+        }
+
+        for row in rows:
+            if len(universe) >= limit:
+                break
+            if len(row) <= max(idx_series, idx_sym):
+                continue
+            series_id = str(row[idx_series] or "").strip()
+            sym = str(row[idx_sym] or "").strip().upper()
+            if not sym or not _MF_TICKER_RE.match(sym) or sym in universe:
+                continue
+            if series_id:
+                if series_id in seen_series:
+                    continue
+                seen_series.add(series_id)
+            universe[sym] = f"{sym} (Mutual Fund)"
+    except Exception:
+        pass
+
+    return universe
+
+
+def fetch_all_mutual_fund_prices(
+    tickers: list[str],
+    batch_size: int | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
+    """Fetch daily mutual fund histories (>= 1978-01-01) via fetch_all_stock_prices."""
+    return fetch_all_stock_prices(
+        tickers,
+        batch_size=batch_size,
+        progress_cb=progress_cb,
+    )

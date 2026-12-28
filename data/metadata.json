@@ -9,5 +9,26 @@
     "yahoo_v8": 0
   },
   "decay_lambda": 0.95,
-  "stock_start_date": "1998-01-01"
+  "stock_start_date": "1978-01-01",
+  "mutual_funds_updated_utc": "2026-12-28 18:15 UTC",
+  "mutual_funds_assets": 95,
+  "mutual_funds_sources": {
+    "yfinance": 96,
+    "stooq": 0,
+    "yahoo_v8": 0
+  },
+  "ltcg_windows": [
+    [
+      "1978-01-01",
+      "1984-06-22"
+    ],
+    [
+      "1988-01-01",
+      "1997-07-28"
+    ],
+    [
+      "1998-01-01",
+      null
+    ]
+  ]
 }

@@ -26,13 +26,13 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Precompute all ~5,000 US stocks and CoinMetrics crypto
-        run: python scripts/precompute_data.py --stock-limit 5000
+        run: python scripts/precompute_data.py --stock-limit 5000 --mf-limit 2000
 
       - name: Commit and push updated Parquet snapshots
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/stocks_snapshot.parquet data/crypto_snapshot.parquet data/metadata.json
+          git add data/stocks_snapshot.parquet data/mutual_funds_snapshot.parquet data/crypto_snapshot.parquet data/metadata.json
           if git diff --cached --quiet; then
             echo "No snapshot changes to commit."
           else

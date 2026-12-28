@@ -20,9 +20,16 @@ import pandas as pd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from ltcg_engine import build_summary_table, fetch_all_prices, get_eligible_community_assets
+from ltcg_engine import (
+    LTCG_EQUITY_WINDOWS,
+    build_summary_table,
+    fetch_all_prices,
+    get_eligible_community_assets,
+)
 from stock_engine import (
     MAJOR_ETFS,
+    fetch_all_mutual_fund_prices,
+    get_mutual_funds_universe,
     STOCK_START_DATE,
     fetch_all_stock_prices,
     get_sp500_universe,
@@ -38,6 +45,7 @@ def build_multi_tax_snapshot(
     assets_map: dict[str, str],
     prices_map: dict[str, pd.DataFrame],
     decay_lambda: float = DEFAULT_LAMBDA,
+    valid_windows: tuple[tuple[str, str | None], ...] | None = None,
 ) -> pd.DataFrame:
     frames: list[pd.DataFrame] = []
     for tax in TAX_RATES:
@@ -47,6 +55,7 @@ def build_multi_tax_snapshot(
             ltcg_tax_rate=tax,
             min_samples=2,
             decay_lambda=decay_lambda,
+            valid_windows=valid_windows,
         )
         if not df.empty:
             df["Tax Rate"] = int(round(tax * 100))
@@ -63,7 +72,9 @@ def build_multi_tax_snapshot(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Precompute Crypto & Stock LTCG Parquet snapshots.")
     parser.add_argument("--stock-limit", type=int, default=5000, help="Max US stocks to include (default 5000 = full Wilshire 5000)")
+    parser.add_argument("--mf-limit", type=int, default=2000, help="Max US mutual funds to include (default 2000)")
     parser.add_argument("--skip-stocks", action="store_true")
+    parser.add_argument("--skip-mf", action="store_true")
     parser.add_argument("--skip-crypto", action="store_true")
     args = parser.parse_args()
 
@@ -114,7 +125,12 @@ def main() -> None:
                 print(f"  [Stocks] {step}/{total}: {msg}")
 
         st_prices, src_counts = fetch_all_stock_prices(list(universe.keys()), progress_cb=_log_prog)
-        df_st = build_multi_tax_snapshot(universe, st_prices, decay_lambda=DEFAULT_LAMBDA)
+        df_st = build_multi_tax_snapshot(
+            universe,
+            st_prices,
+            decay_lambda=DEFAULT_LAMBDA,
+            valid_windows=LTCG_EQUITY_WINDOWS,
+        )
         st_out = os.path.join(DATA_DIR, "stocks_snapshot.parquet")
         df_st.to_parquet(st_out, index=False, compression="snappy")
         n_st = int(df_st[df_st["Tax Rate"] == 15]["Asset"].nunique()) if not df_st.empty else 0
@@ -123,8 +139,41 @@ def main() -> None:
         meta["stocks_assets"] = n_st
         meta["stocks_sources"] = src_counts
 
+
+    # 3. Precompute Mutual Funds (Flagship + SEC US Mutual Funds)
+    if not args.skip_mf:
+        t0 = time.time()
+        print(f"[Mutual Funds] Building mutual fund universe (limit={args.mf_limit})...")
+        mf_universe = get_mutual_funds_universe(limit=args.mf_limit)
+        print(f"[Mutual Funds] Fetching daily history (>= {STOCK_START_DATE}) for {len(mf_universe)} funds...")
+
+        def _log_mf_prog(step: int, total: int, msg: str) -> None:
+            if step == 1 or step == total or step % 5 == 0:
+                print(f"  [Mutual Funds] {step}/{total}: {msg}")
+
+        mf_prices, mf_src_counts = fetch_all_mutual_fund_prices(
+            list(mf_universe.keys()), progress_cb=_log_mf_prog
+        )
+        df_mf = build_multi_tax_snapshot(
+            mf_universe,
+            mf_prices,
+            decay_lambda=DEFAULT_LAMBDA,
+            valid_windows=LTCG_EQUITY_WINDOWS,
+        )
+        mf_out = os.path.join(DATA_DIR, "mutual_funds_snapshot.parquet")
+        df_mf.to_parquet(mf_out, index=False, compression="snappy")
+        n_mf = int(df_mf[df_mf["Tax Rate"] == 15]["Asset"].nunique()) if not df_mf.empty else 0
+        print(
+            f"[Mutual Funds] Saved {mf_out} ({n_mf} funds, {os.path.getsize(mf_out)/1024:.1f} KB) "
+            f"in {time.time()-t0:.1f}s | sources={mf_src_counts}"
+        )
+        meta["mutual_funds_updated_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        meta["mutual_funds_assets"] = n_mf
+        meta["mutual_funds_sources"] = mf_src_counts
+
     meta["decay_lambda"] = DEFAULT_LAMBDA
     meta["stock_start_date"] = STOCK_START_DATE
+    meta["ltcg_windows"] = [[s, e] for s, e in LTCG_EQUITY_WINDOWS]
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
     print("Precompute complete:", meta)

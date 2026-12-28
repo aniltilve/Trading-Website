@@ -7,11 +7,13 @@ import os
 import re
 from datetime import date
 
+import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
 from ltcg_engine import (
+    LTCG_EQUITY_WINDOWS,
     analyze_ltcg_by_day,
     build_summary_table,
     completed_calendar_years,
@@ -19,9 +21,12 @@ from ltcg_engine import (
     fetch_all_prices,
     get_bitcoin_years,
     get_eligible_community_assets,
+    max_equity_ltcg_cycles,
 )
 from stock_engine import (
+    FLAGSHIP_MUTUAL_FUNDS,
     STOCK_START_DATE,
+    fetch_all_mutual_fund_prices,
     fetch_all_stock_prices,
     get_sp500_universe,
 )
@@ -30,6 +35,7 @@ ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT_DIR, "data")
 CRYPTO_PARQUET = os.path.join(DATA_DIR, "crypto_snapshot.parquet")
 STOCKS_PARQUET = os.path.join(DATA_DIR, "stocks_snapshot.parquet")
+MUTUAL_FUNDS_PARQUET = os.path.join(DATA_DIR, "mutual_funds_snapshot.parquet")
 METADATA_PATH = os.path.join(DATA_DIR, "metadata.json")
 
 st.set_page_config(
@@ -75,6 +81,9 @@ def load_parquet_snapshot(path: str, mtime: float) -> pd.DataFrame:
 def load_single_asset_history(asset_class: str, symbol: str) -> pd.DataFrame | None:
     if asset_class == "Crypto":
         data = fetch_all_prices([symbol])
+        return data.get(symbol)
+    if asset_class == "Mutual Funds":
+        data, _ = fetch_all_mutual_fund_prices([symbol])
         return data.get(symbol)
     data, _ = fetch_all_stock_prices([symbol])
     return data.get(symbol)
@@ -130,6 +139,22 @@ def load_stock_prices_with_progress(
 
 
 @st.cache_data(ttl=21600, show_spinner=False)
+def load_mutual_fund_prices_with_progress(
+    ticker_tuple: tuple[str, ...],
+    cache_ver: str = "v8_mf_parquet",
+) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
+    prog = st.progress(0, text=f"Fetching {len(ticker_tuple):,d} mutual fund histories (yfinance + fallbacks)...")
+
+    def _on_progress(completed: int, total: int, msg: str) -> None:
+        pct = int(completed * 100 / max(total, 1))
+        prog.progress(pct, text=f"Fetching mutual funds ({completed}/{total}): {msg}")
+
+    data, counts = fetch_all_mutual_fund_prices(list(ticker_tuple), progress_cb=_on_progress)
+    prog.empty()
+    return data, counts
+
+
+@st.cache_data(ttl=21600, show_spinner=False)
 def cached_summary_table(
     asset_class: str,
     universe_key: str,
@@ -140,6 +165,7 @@ def cached_summary_table(
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
     cache_ver: str = "v7_parquet",
+    valid_windows: tuple[tuple[str, str | None], ...] | None = None,
 ) -> pd.DataFrame:
     return build_summary_table(
         assets_map=_assets_map,
@@ -148,6 +174,7 @@ def cached_summary_table(
         min_samples=min_samples,
         decay_lambda=decay_lambda,
         ref_date=date.fromisoformat(ref_date_iso),
+        valid_windows=valid_windows,
     )
 
 
@@ -184,14 +211,21 @@ metadata = load_snapshot_metadata(meta_mtime)
 snapshot_lambda = float(metadata.get("decay_lambda", 0.95))
 
 with st.sidebar:
-    asset_class = st.radio("Asset Class", ["Crypto", "Stocks"], index=0, horizontal=True)
+    asset_class = st.radio("Asset Class", ["Crypto", "Stocks", "Mutual Funds"], index=0, horizontal=True)
+    valid_windows = None if asset_class == "Crypto" else LTCG_EQUITY_WINDOWS
 
     custom_tickers_raw = ""
-    if asset_class == "Stocks":
+    if asset_class in ("Stocks", "Mutual Funds"):
+        custom_placeholder = "e.g. VFIAX, FXAIX, VTSAX" if asset_class == "Mutual Funds" else "e.g. RIVN, SOFI, ARM"
+        custom_help = (
+            "Precomputed US mutual funds load automatically. Add extra symbols here to fetch on-demand."
+            if asset_class == "Mutual Funds"
+            else "All precomputed US stocks load automatically. Add extra symbols here to fetch on-demand."
+        )
         custom_tickers_raw = st.text_input(
             "Add Custom Tickers (Optional)",
-            placeholder="e.g. RIVN, SOFI, ARM",
-            help="All precomputed US stocks load automatically. Add extra symbols here to fetch on-demand.",
+            placeholder=custom_placeholder,
+            help=custom_help,
         )
 
     st.divider()
@@ -207,7 +241,7 @@ with st.sidebar:
         else:
             max_cycles = max(3, int(cached_bitcoin_years()))
     else:
-        max_cycles = max(3, int(completed_calendar_years(date(1998, 1, 1), today)))
+        max_cycles = max(3, int(max_equity_ltcg_cycles(today)))
 
     min_samples = st.slider(
         "Min Historical Cycles (Years)",
@@ -254,12 +288,16 @@ with st.sidebar:
         st.cache_data.clear()
         st.rerun()
 
-st.title("Crypto & Stock LTCG Optimal Buy & Sell Date Scanner")
+st.title("Crypto, Stock & Mutual Fund LTCG Optimal Buy & Sell Date Scanner")
 
 prices_map: dict[str, pd.DataFrame] = {}
 assets_map: dict[str, str] = {}
 df_all = pd.DataFrame()
-snapshot_path = CRYPTO_PARQUET if asset_class == "Crypto" else STOCKS_PARQUET
+snapshot_path = (
+    CRYPTO_PARQUET
+    if asset_class == "Crypto"
+    else (MUTUAL_FUNDS_PARQUET if asset_class == "Mutual Funds" else STOCKS_PARQUET)
+)
 use_snapshot = os.path.exists(snapshot_path) and abs(decay_lambda - snapshot_lambda) < 1e-9
 
 if use_snapshot:
@@ -292,16 +330,22 @@ if use_snapshot:
                     min_samples=min_samples,
                     decay_lambda=decay_lambda,
                     ref_date=today,
+                    valid_windows=valid_windows,
                 )
                 prices_map.update(extra_prices)
                 if not df_extra.empty:
                     df_all = pd.concat([df_all, df_extra], ignore_index=True) if not df_all.empty else df_extra
                     df_all = df_all.sort_values("Days Until Buy", ascending=True).reset_index(drop=True)
 
-        updated_str = metadata.get("stocks_updated_utc", "N/A")
+        if asset_class == "Mutual Funds":
+            updated_str = metadata.get("mutual_funds_updated_utc", "N/A")
+            universe_desc = "SEC + flagship US mutual funds"
+        else:
+            updated_str = metadata.get("stocks_updated_utc", "N/A")
+            universe_desc = "US Equities & Major ETFs"
         caption_text = (
-            f"Precomputed nightly snapshot \u00b7 Updated: {updated_str} \u00b7 "
-            f"Start >= {STOCK_START_DATE} \u00b7 Minimum-hold IRS LTCG (+1 year + 1 day) \u00b7 "
+            f"Precomputed nightly snapshot ({universe_desc}) \u00b7 Updated: {updated_str} \u00b7 "
+            f"Start >= {STOCK_START_DATE} \u00b7 Statutory LTCG windows: 1978\u20131984, 1988\u20131997, 1998\u2013present \u00b7 "
             f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()}"
         )
 
@@ -322,6 +366,28 @@ else:
             f"Live CoinMetrics Community API fetch \u00b7 Minimum-hold IRS LTCG (+1 year + 1 day) \u00b7 "
             f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()}"
         )
+    elif asset_class == "Mutual Funds":
+        assets_map = dict(FLAGSHIP_MUTUAL_FUNDS)
+        custom_syms = [
+            t.strip().upper().replace(".", "-")
+            for t in re.split(r"[\s,;]+", custom_tickers_raw.strip())
+            if t.strip()
+        ]
+        for sym in custom_syms:
+            assets_map.setdefault(sym, sym)
+        if not assets_map:
+            st.error("No mutual fund tickers selected.")
+            st.stop()
+        asset_list = tuple(assets_map.keys())
+        universe_key = "flagship_mf_live"
+        prices_map, source_counts = load_mutual_fund_prices_with_progress(asset_list, cache_ver="v8_mf_parquet")
+        src_breakdown = ", ".join(f"{k}: {v}" for k, v in source_counts.items())
+        caption_text = (
+            f"Live Mutual Fund fetch ({len(asset_list):,d} funds) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
+            f"Statutory LTCG windows: 1978\u20131984, 1988\u20131997, 1998\u2013present \u00b7 "
+            f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()} \u00b7 "
+            f"Sources ({src_breakdown})"
+        )
     else:
         assets_map = dict(cached_sp500_universe())
         custom_syms = [
@@ -340,6 +406,7 @@ else:
         src_breakdown = ", ".join(f"{k}: {v}" for k, v in source_counts.items())
         caption_text = (
             f"Live Stock fetch ({len(asset_list):,d} tickers) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
+            f"Statutory LTCG windows: 1978\u20131984, 1988\u20131997, 1998\u2013present \u00b7 "
             f"Tax rate: {ltcg_tax_pct}% \u00b7 \u03bb: {decay_lambda:.2f} \u00b7 Reference date: {today.isoformat()} \u00b7 "
             f"Sources ({src_breakdown})"
         )
@@ -356,10 +423,19 @@ else:
             _assets_map=assets_map,
             _prices_map=prices_map,
             cache_ver="v7_parquet",
+            valid_windows=valid_windows,
         )
 
 if df_all.empty:
     st.warning("No assets satisfied the minimum historical cycles filter. Try lowering Min Historical Cycles.")
+    st.stop()
+
+df_all = df_all[
+    (df_all["Avg After-Tax Return (%)"] >= 0.0)
+    & (df_all["Median After-Tax Return (%)"] >= 0.0)
+].copy()
+if df_all.empty:
+    st.warning("No assets have non-negative mean and median after-tax returns under the selected filters.")
     st.stop()
 
 soonest = df_all.sort_values("Days Until Buy", ascending=True).iloc[0]
@@ -390,8 +466,14 @@ with st.expander("Min / Max Column Range Filters (Dates & Numbers)", expanded=Fa
     sell_dt_range = f3.date_input("Next Sell Date Range", value=(min_sell_dt, max_sell_dt), min_value=min_sell_dt, max_value=max_sell_dt)
 
     f4, f5, f6 = st.columns(3)
-    ret_lo, ret_hi = float(df_all["Avg After-Tax Return (%)"].min()), float(df_all["Avg After-Tax Return (%)"].max())
-    avg_ret_range = f4.slider("Avg After-Tax Return (%)", min_value=float(round(ret_lo - 1.0, 1)), max_value=float(round(ret_hi + 1.0, 1)), value=(float(round(ret_lo - 1.0, 1)), float(round(ret_hi + 1.0, 1))))
+    max_ret = float(df_all["Avg After-Tax Return (%)"].max())
+    hi_ret = max(1.0, float(np.ceil(max_ret)))
+    avg_ret_range = f4.slider(
+        "Avg After-Tax Return (%)",
+        min_value=0.0,
+        max_value=hi_ret,
+        value=(0.0, hi_ret),
+    )
     win_range = f5.slider("Win Rate (%)", min_value=0.0, max_value=100.0, value=(0.0, 100.0))
     cyc_lo, cyc_hi = int(df_all["Cycles Tested (Yrs)"].min()), int(df_all["Cycles Tested (Yrs)"].max())
     cyc_range = f6.slider("Historical Cycles Tested (Yrs)", min_value=cyc_lo, max_value=max(cyc_hi, cyc_lo + 1), value=(cyc_lo, cyc_hi))
@@ -441,7 +523,7 @@ st.dataframe(
     },
 )
 
-csv_prefix = "crypto" if asset_class == "Crypto" else "stocks"
+csv_prefix = "crypto" if asset_class == "Crypto" else ("mutual_funds" if asset_class == "Mutual Funds" else "stocks")
 st.download_button(
     "Download Table as CSV",
     data=filtered.to_csv(index=False).encode("utf-8"),
@@ -468,6 +550,7 @@ if not filtered.empty:
             ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
             decay_lambda=decay_lambda,
+            valid_windows=valid_windows,
         )
         if not all_days_df.empty:
             colors = ["#00C896" if d == best_row["buy_day"] else "#2962FF" for d in all_days_df["buy_day"]]
