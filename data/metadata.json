@@ -1,8 +1,8 @@
 {
-  "crypto_updated_utc": "2026-12-28 19:10 UTC",
+  "crypto_updated_utc": "2026-12-28 20:02 UTC",
   "crypto_assets": 558,
-  "stocks_updated_utc": "2026-12-28 19:18 UTC",
-  "stocks_assets": 4307,
+  "stocks_updated_utc": "2026-12-28 20:07 UTC",
+  "stocks_assets": 4308,
   "stocks_sources": {
     "yfinance": 5000,
     "stooq": 0,
@@ -10,7 +10,7 @@
   },
   "decay_lambda": 0.95,
   "stock_start_date": "1942-01-01",
-  "mutual_funds_updated_utc": "2026-12-28 19:21 UTC",
+  "mutual_funds_updated_utc": "2026-12-28 20:10 UTC",
   "mutual_funds_assets": 1788,
   "mutual_funds_sources": {
     "yfinance": 1855,
