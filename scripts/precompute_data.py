@@ -38,7 +38,6 @@ from stock_engine import (  # noqa: E402
     fetch_all_stock_prices,
     get_all_us_stocks_universe,
     get_mutual_funds_universe,
-    get_wilshire_5000_universe,
 )
 
 DATA_DIR = os.path.join(ROOT_DIR, "data")
@@ -265,14 +264,13 @@ def run_category(category: str, stock_limit: int, mf_limit: int) -> None:
             "crypto", cache_path, unfetchable_path, delisted_path,
             universe, fetch_all_prices, is_crypto=True,
         )
-        valid_windows = None
         excluded_sell_windows = None
         min_buy_date = None
         extra_meta = {}
     elif category == "stocks":
         if stock_limit and stock_limit > 0:
             print(f"[Stocks] Discovering top {stock_limit} US equities...")
-            universe = get_wilshire_5000_universe(limit=stock_limit)
+            universe = dict(list(get_all_us_stocks_universe().items())[:stock_limit])
             universe_label = f"Top {stock_limit} US Equities & Major ETFs"
         else:
             print("[Stocks] Discovering ALL available US equities & Major ETFs...")
@@ -283,7 +281,6 @@ def run_category(category: str, stock_limit: int, mf_limit: int) -> None:
             "stocks", cache_path, unfetchable_path, delisted_path,
             universe, fetch_all_stock_prices, is_crypto=False,
         )
-        valid_windows = None
         excluded_sell_windows = EXCLUDED_EQUITY_SELL_WINDOWS
         min_buy_date = EQUITY_START_DATE
         extra_meta = {"stock_universe": universe_label}
@@ -295,7 +292,6 @@ def run_category(category: str, stock_limit: int, mf_limit: int) -> None:
             "mutual_funds", cache_path, unfetchable_path, delisted_path,
             universe, fetch_all_mutual_fund_prices, is_crypto=False,
         )
-        valid_windows = None
         excluded_sell_windows = EXCLUDED_EQUITY_SELL_WINDOWS
         min_buy_date = EQUITY_START_DATE
         extra_meta = {}
@@ -311,7 +307,6 @@ def run_category(category: str, stock_limit: int, mf_limit: int) -> None:
         active_prices,
         min_samples=MIN_SAMPLES,
         ref_date=today,
-        valid_windows=valid_windows,
         excluded_sell_windows=excluded_sell_windows,
         min_buy_date=min_buy_date,
         max_stale_days=None,

@@ -61,40 +61,6 @@ def half_sample_mode(values: np.ndarray) -> float:
     return float(xs[1])
 
 
-def completed_calendar_years(start_d: date, end_d: date) -> int:
-    """Exact completed calendar years between start_d and end_d."""
-    if end_d <= start_d:
-        return 0
-    return max(0, (end_d.year - start_d.year) - ((end_d.month, end_d.day) < (start_d.month, start_d.day)))
-
-
-def max_equity_ltcg_cycles(ref_date: date | None = None) -> int:
-    """Total completed calendar-year LTCG cycles from 1942-01-01 to ref_date."""
-    today = ref_date or date.today()
-    return completed_calendar_years(date.fromisoformat(EQUITY_START_DATE), today)
-
-
-def get_bitcoin_years() -> int:
-    """Return number of completed years of daily PriceUSD data available for BTC."""
-    try:
-        client = CoinMetricsClient()
-        for entry in client.catalog_asset_metrics_v2(assets=["btc"], metrics=["PriceUSD"], page_size=10):
-            for m in entry.get("metrics") or []:
-                if m.get("metric") != "PriceUSD":
-                    continue
-                for freq_info in m.get("frequencies") or []:
-                    if freq_info.get("frequency") == "1d" and freq_info.get("community", True):
-                        min_t = freq_info.get("min_time")
-                        max_t = freq_info.get("max_time")
-                        if min_t and max_t:
-                            yrs = completed_calendar_years(pd.Timestamp(min_t).date(), pd.Timestamp(max_t).date())
-                            if yrs >= 2:
-                                return yrs
-    except Exception:
-        pass
-    return max(3, completed_calendar_years(date(2010, 7, 18), date.today()))
-
-
 def get_eligible_community_assets(min_samples: int = 2) -> dict[str, str]:
     """Return ``{SYMBOL: full_name}`` for all CoinMetrics Community assets with
     enough daily ``PriceUSD`` history to test at least ``min_samples`` LTCG cycles.
@@ -264,7 +230,6 @@ def _doy_and_leap(dates_d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarr
 def analyze_ltcg_by_day(
     df: pd.DataFrame,
     min_samples: int = 3,
-    valid_windows: tuple[tuple[str, str | None], ...] | None = None,
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
 ) -> tuple[dict, pd.DataFrame]:
@@ -346,14 +311,6 @@ def analyze_ltcg_by_day(
                 sell_dates <= np.datetime64(ex_end, "D")
             )
             valid_hold &= ~in_ex
-    if valid_windows is not None:
-        win_mask = np.zeros(len(actual_buy), dtype=bool)
-        for w_start, w_end in valid_windows:
-            m = actual_buy >= np.datetime64(w_start, "D")
-            if w_end is not None:
-                m &= sell_dates <= np.datetime64(w_end, "D")
-            win_mask |= m
-        valid_hold &= win_mask
     if not np.any(valid_hold):
         return {}, pd.DataFrame()
 
@@ -399,11 +356,6 @@ def analyze_ltcg_by_day(
     win_rates = (np.bincount(g_idx, weights=v_wins, minlength=num_g) / v_counts) * 100.0
     avg_holds = np.bincount(g_idx, weights=v_holds, minlength=num_g) / v_counts
 
-    min_holds = np.full(num_g, np.iinfo(np.int64).max, dtype=np.int64)
-    max_holds = np.full(num_g, np.iinfo(np.int64).min, dtype=np.int64)
-    np.minimum.at(min_holds, g_idx, v_holds)
-    np.maximum.at(max_holds, g_idx, v_holds)
-
     # Fast medians via single lexsort by (g_idx, v_rets)
     order = np.lexsort((v_rets, g_idx))
     sorted_rets = v_rets[order]
@@ -432,8 +384,6 @@ def analyze_ltcg_by_day(
             "modal_return_pct": np.round(modal_rets * 100.0, 2),
             "median_return_pct": np.round(med_rets * 100.0, 2),
             "win_rate_pct": np.round(win_rates, 1),
-            "min_holding_days": min_holds.astype(int),
-            "max_holding_days": max_holds.astype(int),
             "avg_holding_days": np.round(avg_holds, 2),
             "sample_years": v_counts.astype(int),
         }
@@ -483,7 +433,6 @@ def build_summary_table(
     prices_map: dict[str, pd.DataFrame],
     min_samples: int = 3,
     ref_date: date | None = None,
-    valid_windows: tuple[tuple[str, str | None], ...] | None = None,
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
     max_stale_days: int | None = STALE_DAYS_THRESHOLD,
@@ -506,7 +455,6 @@ def build_summary_table(
         best, _ = analyze_ltcg_by_day(
             df,
             min_samples=min_samples,
-            valid_windows=valid_windows,
             excluded_sell_windows=excluded_sell_windows,
             min_buy_date=min_buy_date,
         )
@@ -529,8 +477,6 @@ def build_summary_table(
                 "Win Rate (%)": best["win_rate_pct"],
                 "Cycles Tested (Yrs)": best["sample_years"],
                 "Avg Hold (Days)": best["avg_holding_days"],
-                "Min Hold (Days)": best["min_holding_days"],
-                "Max Hold (Days)": best["max_holding_days"],
                 "Latest Price (USD)": round(float(df["price"].iloc[-1]), 6),
                 "History Start": df.index.min().date(),
                 "History End": df.index.max().date(),

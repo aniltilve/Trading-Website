@@ -228,21 +228,6 @@ def get_ranked_us_equities() -> list[tuple[str, str]]:
     return ranked
 
 
-def get_russell_2000_universe() -> dict[str, str]:
-    """Return small-cap US stocks (SEC market-cap ranks 1000..3000)."""
-    return dict(get_ranked_us_equities()[1000:3000])
-
-
-def get_russell_3000_universe() -> dict[str, str]:
-    """Return top 3,000 US stocks by SEC market-cap rank."""
-    return dict(get_ranked_us_equities()[0:3000])
-
-
-def get_wilshire_5000_universe() -> dict[str, str]:
-    """Return up to 5,000 Total US Market common stocks."""
-    return dict(get_ranked_us_equities()[0:5000])
-
-
 def get_all_us_stocks_universe() -> dict[str, str]:
     """Return all available US equities & major ETFs (no 5,000 cap)."""
     universe: dict[str, str] = dict(MAJOR_ETFS)

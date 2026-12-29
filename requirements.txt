@@ -2,7 +2,6 @@ streamlit
 pandas
 numpy
 requests
-plotly
 coinmetrics-api-client
 yfinance
 pyarrow
