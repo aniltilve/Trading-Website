@@ -328,7 +328,7 @@ def run_category(category: str, stock_limit: int, mf_limit: int) -> None:
         "stale_assets": int(len(merged_delisted)),
         "stale_days_threshold": STALE_DAYS_THRESHOLD,
         "min_samples": MIN_SAMPLES,
-        "mode_method": "half_sample_mode",
+        "score_basis": "median_only",
         "return_basis": "pre_tax",
         "equity_start_date": EQUITY_START_DATE,
         "excluded_equity_sell_windows": [list(w) for w in EXCLUDED_EQUITY_SELL_WINDOWS],

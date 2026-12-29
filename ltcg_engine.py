@@ -35,53 +35,19 @@ _MMDD_NON_LEAP, _MMDD_LEAP = _build_mmdd_tables()
 
 
 def compute_composite_score(
-    avg_ret_pct,
     median_ret_pct,
-    modal_ret_pct,
     win_rate_pct,
     n_cycles,
 ):
-    '''50% Median / 30% Mode / 20% Mean log-return blend × Bayesian-shrunk Win Rate × Cycle Credibility.'''
-    avg_arr = np.asarray(avg_ret_pct, dtype=float)
+    """Log-Median Return × Bayesian-shrunk Win Rate × Cycle Credibility."""
     med_arr = np.asarray(median_ret_pct, dtype=float)
-    mod_arr = np.asarray(modal_ret_pct, dtype=float)
     win_arr = np.asarray(win_rate_pct, dtype=float)
     n_arr = np.asarray(n_cycles, dtype=float)
-    r_mean = np.log1p(np.maximum(0.0, avg_arr) / 100.0)
     r_med = np.log1p(np.maximum(0.0, med_arr) / 100.0)
-    r_mode = np.log1p(np.maximum(0.0, mod_arr) / 100.0)
-    r_eff = 100.0 * (0.50 * r_med + 0.30 * r_mode + 0.20 * r_mean)
     w = np.clip(win_arr / 100.0, 0.0, 1.0)
     n = np.maximum(1.0, n_arr)
-    score = r_eff * ((n * w + 2.0) / (n + 4.0)) * np.sqrt(n / (n + 10.0))
+    score = 100.0 * r_med * ((n * w + 2.0) / (n + 4.0)) * np.sqrt(n / (n + 10.0))
     return float(score) if np.ndim(score) == 0 else score
-
-
-def half_sample_mode(values: np.ndarray) -> float:
-    """Compute the Bickel & Fruehwirth (2006) Half-Sample Mode (HSM)."""
-    xs = np.asarray(values, dtype=float)
-    xs = xs[np.isfinite(xs)]
-    n = len(xs)
-    if n == 0:
-        return float("nan")
-    if n == 1:
-        return float(xs[0])
-    xs.sort()
-    while len(xs) > 3:
-        m = len(xs)
-        h = (m + 1) // 2
-        widths = xs[h - 1:] - xs[:m - h + 1]
-        j = int(np.argmin(widths))
-        xs = xs[j : j + h]
-    if len(xs) == 2:
-        return float(0.5 * (xs[0] + xs[1]))
-    d1 = xs[1] - xs[0]
-    d2 = xs[2] - xs[1]
-    if d1 < d2:
-        return float(0.5 * (xs[0] + xs[1]))
-    if d2 < d1:
-        return float(0.5 * (xs[1] + xs[2]))
-    return float(xs[1])
 
 
 def get_eligible_community_assets(min_samples: int = 2) -> dict[str, str]:
@@ -375,7 +341,6 @@ def analyze_ltcg_by_day(
     v_wins = (v_rets > 0.0).astype(np.float64)
     v_counts = counts[valid_grp_mask]
 
-    avg_rets = np.bincount(g_idx, weights=v_rets, minlength=num_g) / v_counts
     win_rates = (np.bincount(g_idx, weights=v_wins, minlength=num_g) / v_counts) * 100.0
     avg_holds = np.bincount(g_idx, weights=v_holds, minlength=num_g) / v_counts
 
@@ -387,25 +352,14 @@ def analyze_ltcg_by_day(
     mid1 = starts + (v_counts - 1) // 2
     mid2 = starts + v_counts // 2
     med_rets = 0.5 * (sorted_rets[mid1] + sorted_rets[mid2])
-    modal_rets = np.array(
-        [
-            half_sample_mode(sorted_rets[int(starts[k]) : int(starts[k]) + int(v_counts[k])])
-            for k in range(num_g)
-        ],
-        dtype=float,
-    )
 
     v_keys = uniq_keys[valid_grp_mask]
     buy_days_str = _MMDD_NON_LEAP[v_keys]
     sell_days_str = _MMDD_NON_LEAP[(v_keys + 1) % 365]
 
-    avg_pct = avg_rets * 100.0
-    modal_pct = modal_rets * 100.0
     med_pct = med_rets * 100.0
     comp_scores = compute_composite_score(
-        avg_pct,
         med_pct,
-        modal_pct,
         win_rates,
         v_counts,
     )
@@ -414,8 +368,6 @@ def analyze_ltcg_by_day(
         {
             "buy_day": buy_days_str,
             "sell_day": sell_days_str,
-            "avg_return_pct": np.round(avg_pct, 2),
-            "modal_return_pct": np.round(modal_pct, 2),
             "median_return_pct": np.round(med_pct, 2),
             "win_rate_pct": np.round(win_rates, 1),
             "composite_score": np.round(comp_scores, 2),
@@ -424,9 +376,9 @@ def analyze_ltcg_by_day(
         }
     )
 
-    non_neg_mask = (avg_pct >= 0.0) & (med_pct >= 0.0) & (modal_pct >= 0.0)
-    if np.any(non_neg_mask):
-        best_idx = int(np.argmax(np.where(non_neg_mask, comp_scores, -np.inf)))
+    pos_mask = med_pct > 0.0
+    if np.any(pos_mask):
+        best_idx = int(np.argmax(np.where(pos_mask, comp_scores, -np.inf)))
     else:
         best_idx = int(np.argmax(comp_scores))
     best_stats = summary.iloc[best_idx].to_dict()
@@ -510,8 +462,6 @@ def build_summary_table(
                 "Next Sell Date": next_sell,
                 "Buy Day (MM-DD)": best["buy_day"],
                 "Sell Day (MM-DD)": best["sell_day"],
-                "Avg Return (%)": best["avg_return_pct"],
-                "Modal Return (%)": best["modal_return_pct"],
                 "Median Return (%)": best["median_return_pct"],
                 "Win Rate (%)": best["win_rate_pct"],
                 "Composite Score": round(float(best["composite_score"]), 2),

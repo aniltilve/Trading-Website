@@ -264,26 +264,26 @@ caption_text = ""
 
 if os.path.exists(parquet_path):
     snap_raw = load_parquet_snapshot(parquet_path, os.path.getmtime(parquet_path))
-    if not snap_raw.empty and "Modal Return (%)" in snap_raw.columns:
+    if not snap_raw.empty and "Median Return (%)" in snap_raw.columns:
         df_all = prepare_snapshot_table(snap_raw, ref_date=today)
         updated_str = meta.get(f"{cat_key}_updated_utc") or meta.get("updated_utc") or "Precomputed snapshot"
         if asset_class == "Crypto":
             caption_text = (
                 f"Updated: {updated_str} · Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) · "
-                f"Mode: Half-Sample Mode (HSM) · Min cycles: {MIN_SAMPLES}"
+                f"Min cycles: {MIN_SAMPLES}"
             )
         elif asset_class == "Mutual Funds":
             caption_text = (
                 f"Updated: {updated_str} · Start >= {STOCK_START_DATE} · "
                 f"Excludes sales 1997-07-29 to 1997-12-31 · Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) · "
-                f"Mode: Half-Sample Mode (HSM) · Min cycles: {MIN_SAMPLES}"
+                f"Min cycles: {MIN_SAMPLES}"
             )
         else:
             universe_desc = meta.get("stock_universe", "All US Equities & Major ETFs")
             caption_text = (
                 f"{universe_desc} · Updated: {updated_str} · Start >= {STOCK_START_DATE} · "
                 f"Excludes sales 1997-07-29 to 1997-12-31 · Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) · "
-                f"Mode: Half-Sample Mode (HSM) · Min cycles: {MIN_SAMPLES}"
+                f"Min cycles: {MIN_SAMPLES}"
             )
 
 if df_all is None:
@@ -382,9 +382,7 @@ if df_all.empty:
 
 df_all["Composite Score"] = np.round(
     compute_composite_score(
-        df_all["Avg Return (%)"].to_numpy(dtype=float),
         df_all["Median Return (%)"].to_numpy(dtype=float),
-        df_all["Modal Return (%)"].to_numpy(dtype=float),
         df_all["Win Rate (%)"].to_numpy(dtype=float),
         df_all["Number of Cycles Tested"].to_numpy(dtype=float),
     ),
@@ -392,9 +390,7 @@ df_all["Composite Score"] = np.round(
 )
 
 df_all = df_all[
-    (df_all["Avg Return (%)"] >= 0.0)
-    & (df_all["Median Return (%)"] >= 0.0)
-    & (df_all["Modal Return (%)"] >= 0.0)
+    (df_all["Median Return (%)"] > 0.0)
     & (df_all["Composite Score"] > 0.0)
     & (df_all["Number of Cycles Tested"] >= MIN_SAMPLES)
 ].copy()
@@ -402,7 +398,7 @@ df_all = df_all[
 df_all = df_all.sort_values(by="Composite Score", ascending=False, na_position="last").reset_index(drop=True)
 
 if df_all.empty:
-    st.info("No assets passed the positive return and positive Composite Score filters.")
+    st.info("No assets passed the positive Median Return and positive Composite Score filters.")
     st.stop()
 
 column_order = [
@@ -411,9 +407,7 @@ column_order = [
     "Next Buy Date",
     "Days Until Buy",
     "Next Sell Date",
-    "Avg Return (%)",
     "Median Return (%)",
-    "Modal Return (%)",
     "Win Rate (%)",
     "Composite Score",
     "Number of Cycles Tested",
@@ -430,9 +424,7 @@ _fmt_score = lambda v: fmt_num(v, 2)
 
 styled_df = display_df.style.format(
     {
-        "Avg Return (%)": fmt_pct,
         "Median Return (%)": fmt_pct,
-        "Modal Return (%)": fmt_pct,
         "Win Rate (%)": fmt_pct,
         "Composite Score": _fmt_score,
         "Avg Hold (Days)": _fmt_hold,
@@ -446,9 +438,7 @@ _w = {
     "Next Buy Date": _autofit_col_width("Next Buy Date", pd.Series(["12/31/2026"])),
     "Days Until Buy": _autofit_col_width("Days Until Buy", display_df["Days Until Buy"].astype(str)),
     "Next Sell Date": _autofit_col_width("Next Sell Date", pd.Series(["12/31/2027"])),
-    "Avg Return (%)": _autofit_col_width("Avg Return (%)", display_df["Avg Return (%)"].map(fmt_pct)),
     "Median Return (%)": _autofit_col_width("Median Return (%)", display_df["Median Return (%)"].map(fmt_pct)),
-    "Modal Return (%)": _autofit_col_width("Modal Return (%)", display_df["Modal Return (%)"].map(fmt_pct)),
     "Win Rate (%)": _autofit_col_width("Win Rate (%)", display_df["Win Rate (%)"].map(fmt_pct)),
     "Composite Score": _autofit_col_width("Composite Score", display_df["Composite Score"].map(_fmt_score)),
     "Number of Cycles Tested": _autofit_col_width("Number of Cycles Tested", display_df["Number of Cycles Tested"].astype(str)),
@@ -470,26 +460,16 @@ st.dataframe(
         "Next Buy Date": st.column_config.DateColumn("Next Buy Date", format="MM/DD/YYYY", width=_w["Next Buy Date"]),
         "Days Until Buy": st.column_config.NumberColumn("Days Until Buy", format="%d", width=_w["Days Until Buy"]),
         "Next Sell Date": st.column_config.DateColumn("Next Sell Date", format="MM/DD/YYYY", width=_w["Next Sell Date"]),
-        "Avg Return (%)": st.column_config.NumberColumn(
-            "Avg Return (%)",
-            width=_w["Avg Return (%)"],
-            help="Mean historical pre-tax return on this optimal buy day",
-        ),
         "Median Return (%)": st.column_config.NumberColumn(
             "Median Return (%)",
             width=_w["Median Return (%)"],
             help="Median historical pre-tax return on this optimal buy day",
         ),
-        "Modal Return (%)": st.column_config.NumberColumn(
-            "Modal Return (%)",
-            width=_w["Modal Return (%)"],
-            help="Half-Sample Mode (HSM) of historical pre-tax returns for this optimal buy day",
-        ),
         "Win Rate (%)": st.column_config.NumberColumn("Win Rate (%)", width=_w["Win Rate (%)"]),
         "Composite Score": st.column_config.NumberColumn(
             "Composite Score",
             width=_w["Composite Score"],
-            help="50% Median / 30% Mode / 20% Mean log-return blend × Bayesian-shrunk Win Rate × Cycle Credibility",
+            help="Log-Median Return × Bayesian-shrunk Win Rate × Cycle Credibility",
         ),
         "Number of Cycles Tested": st.column_config.NumberColumn("Number of Cycles Tested", format="%d", width=_w["Number of Cycles Tested"]),
         "Avg Hold (Days)": st.column_config.NumberColumn("Avg Hold (Days)", width=_w["Avg Hold (Days)"]),
