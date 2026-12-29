@@ -34,6 +34,29 @@ def _build_mmdd_tables() -> tuple[np.ndarray, np.ndarray]:
 _MMDD_NON_LEAP, _MMDD_LEAP = _build_mmdd_tables()
 
 
+def compute_composite_score(
+    avg_ret_pct,
+    median_ret_pct,
+    modal_ret_pct,
+    win_rate_pct,
+    n_cycles,
+):
+    '''50% Median / 30% Mode / 20% Mean log-return blend × Bayesian-shrunk Win Rate × Cycle Credibility.'''
+    avg_arr = np.asarray(avg_ret_pct, dtype=float)
+    med_arr = np.asarray(median_ret_pct, dtype=float)
+    mod_arr = np.asarray(modal_ret_pct, dtype=float)
+    win_arr = np.asarray(win_rate_pct, dtype=float)
+    n_arr = np.asarray(n_cycles, dtype=float)
+    r_mean = np.log1p(np.maximum(0.0, avg_arr) / 100.0)
+    r_med = np.log1p(np.maximum(0.0, med_arr) / 100.0)
+    r_mode = np.log1p(np.maximum(0.0, mod_arr) / 100.0)
+    r_eff = 100.0 * (0.50 * r_med + 0.30 * r_mode + 0.20 * r_mean)
+    w = np.clip(win_arr / 100.0, 0.0, 1.0)
+    n = np.maximum(1.0, n_arr)
+    score = r_eff * ((n * w + 2.0) / (n + 4.0)) * np.sqrt(n / (n + 10.0))
+    return float(score) if np.ndim(score) == 0 else score
+
+
 def half_sample_mode(values: np.ndarray) -> float:
     """Compute the Bickel & Fruehwirth (2006) Half-Sample Mode (HSM)."""
     xs = np.asarray(values, dtype=float)
@@ -376,20 +399,36 @@ def analyze_ltcg_by_day(
     buy_days_str = _MMDD_NON_LEAP[v_keys]
     sell_days_str = _MMDD_NON_LEAP[(v_keys + 1) % 365]
 
+    avg_pct = avg_rets * 100.0
+    modal_pct = modal_rets * 100.0
+    med_pct = med_rets * 100.0
+    comp_scores = compute_composite_score(
+        avg_pct,
+        med_pct,
+        modal_pct,
+        win_rates,
+        v_counts,
+    )
+
     summary = pd.DataFrame(
         {
             "buy_day": buy_days_str,
             "sell_day": sell_days_str,
-            "avg_return_pct": np.round(avg_rets * 100.0, 2),
-            "modal_return_pct": np.round(modal_rets * 100.0, 2),
-            "median_return_pct": np.round(med_rets * 100.0, 2),
+            "avg_return_pct": np.round(avg_pct, 2),
+            "modal_return_pct": np.round(modal_pct, 2),
+            "median_return_pct": np.round(med_pct, 2),
             "win_rate_pct": np.round(win_rates, 1),
+            "composite_score": np.round(comp_scores, 2),
             "avg_holding_days": np.round(avg_holds, 2),
             "sample_years": v_counts.astype(int),
         }
     )
 
-    best_idx = int(np.argmax(avg_rets))
+    non_neg_mask = (avg_pct >= 0.0) & (med_pct >= 0.0) & (modal_pct >= 0.0)
+    if np.any(non_neg_mask):
+        best_idx = int(np.argmax(np.where(non_neg_mask, comp_scores, -np.inf)))
+    else:
+        best_idx = int(np.argmax(comp_scores))
     best_stats = summary.iloc[best_idx].to_dict()
     return best_stats, summary
 
@@ -475,6 +514,7 @@ def build_summary_table(
                 "Modal Return (%)": best["modal_return_pct"],
                 "Median Return (%)": best["median_return_pct"],
                 "Win Rate (%)": best["win_rate_pct"],
+                "Composite Score": round(float(best["composite_score"]), 2),
                 "Cycles Tested (Yrs)": best["sample_years"],
                 "Avg Hold (Days)": best["avg_holding_days"],
                 "Latest Price (USD)": round(float(df["price"].iloc[-1]), 6),

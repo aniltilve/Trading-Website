@@ -14,6 +14,7 @@ from ltcg_engine import (
     EXCLUDED_EQUITY_SELL_WINDOWS,
     STALE_DAYS_THRESHOLD,
     build_summary_table,
+    compute_composite_score,
     compute_next_buy_sell_dates,
     fetch_all_prices,
     get_eligible_community_assets,
@@ -379,11 +380,14 @@ if df_all.empty:
     st.warning("No active assets available after excluding stale/delisted tickers.")
     st.stop()
 
-_M = np.maximum(0.0, df_all["Modal Return (%)"].to_numpy(dtype=float))
-_W = np.clip(df_all["Win Rate (%)"].to_numpy(dtype=float) / 100.0, 0.0, 1.0)
-_N = np.maximum(1.0, df_all["Number of Cycles Tested"].to_numpy(dtype=float))
 df_all["Composite Score"] = np.round(
-    100.0 * np.log1p(_M / 100.0) * ((_N * _W + 2.0) / (_N + 4.0)) * np.sqrt(_N / (_N + 10.0)),
+    compute_composite_score(
+        df_all["Avg Return (%)"].to_numpy(dtype=float),
+        df_all["Median Return (%)"].to_numpy(dtype=float),
+        df_all["Modal Return (%)"].to_numpy(dtype=float),
+        df_all["Win Rate (%)"].to_numpy(dtype=float),
+        df_all["Number of Cycles Tested"].to_numpy(dtype=float),
+    ),
     2,
 )
 
@@ -485,7 +489,7 @@ st.dataframe(
         "Composite Score": st.column_config.NumberColumn(
             "Composite Score",
             width=_w["Composite Score"],
-            help="Credibility-weighted log-return score combining Modal Return, Win Rate, and Number of Cycles Tested",
+            help="50% Median / 30% Mode / 20% Mean log-return blend × Bayesian-shrunk Win Rate × Cycle Credibility",
         ),
         "Number of Cycles Tested": st.column_config.NumberColumn("Number of Cycles Tested", format="%d", width=_w["Number of Cycles Tested"]),
         "Avg Hold (Days)": st.column_config.NumberColumn("Avg Hold (Days)", width=_w["Avg Hold (Days)"]),
