@@ -1,0 +1,18 @@
+{
+  "category": "stocks",
+  "updated_utc": "2026-12-29 00:46 UTC",
+  "active_assets": 4821,
+  "stale_assets": 1,
+  "stale_days_threshold": 30,
+  "min_samples": 2,
+  "mode_method": "half_sample_mode",
+  "return_basis": "pre_tax",
+  "equity_start_date": "1942-01-01",
+  "excluded_equity_sell_windows": [
+    [
+      "1997-07-29",
+      "1997-12-31"
+    ]
+  ],
+  "stock_universe": "All US Equities & Major ETFs"
+}

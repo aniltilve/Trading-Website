@@ -1,0 +1,14 @@
+{
+  "updated_utc": "2026-12-29 00:55 UTC",
+  "stale_days_threshold": 30,
+  "count": 1,
+  "assets": [
+    {
+      "ticker": "SVA",
+      "name": "Sinovac Biotech, Ltd. - Ordinary Shares (Antigua/Barbudo)",
+      "history_start": "2026-11-20",
+      "history_end": "2026-11-20",
+      "days_stale": 39
+    }
+  ]
+}
