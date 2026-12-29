@@ -40,7 +40,6 @@ CRYPTO_PARQUET = os.path.join(DATA_DIR, "crypto_snapshot.parquet")
 STOCKS_PARQUET = os.path.join(DATA_DIR, "stocks_snapshot.parquet")
 MUTUAL_FUNDS_PARQUET = os.path.join(DATA_DIR, "mutual_funds_snapshot.parquet")
 METADATA_PATH = os.path.join(DATA_DIR, "metadata.json")
-DELISTED_JSON = os.path.join(DATA_DIR, "delisted_stale_assets.json")
 
 st.set_page_config(
     page_title="Crypto & Stock LTCG Max Returns — Scanner",
@@ -122,25 +121,42 @@ def _autofit_col_width(
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def load_snapshot_metadata(mtime: float) -> dict:
-    if not os.path.exists(METADATA_PATH):
-        return {}
-    try:
-        with open(METADATA_PATH, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+def load_snapshot_metadata(cat_key: str, mtime: float) -> dict:
+    cat_path = os.path.join(DATA_DIR, f"metadata_{cat_key}.json")
+    if os.path.exists(cat_path):
+        try:
+            with open(cat_path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    if os.path.exists(METADATA_PATH):
+        try:
+            with open(METADATA_PATH, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return {}
+    return {}
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def load_delisted_stale_assets(mtime: float) -> dict:
-    if not os.path.exists(DELISTED_JSON):
-        return {}
-    try:
-        with open(DELISTED_JSON, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+def load_delisted_stale_assets(cat_key: str, mtime: float) -> list[dict]:
+    cat_path = os.path.join(DATA_DIR, f"delisted_{cat_key}.json")
+    if os.path.exists(cat_path):
+        try:
+            with open(cat_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return list(data.get("assets", []))
+        except Exception:
+            return []
+    legacy_path = os.path.join(DATA_DIR, "delisted_stale_assets.json")
+    if os.path.exists(legacy_path):
+        try:
+            with open(legacy_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return list(data.get(cat_key, []))
+        except Exception:
+            return []
+    return []
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -225,23 +241,21 @@ def load_mutual_fund_prices_with_progress(
     return data, counts
 
 
-@st.cache_data(ttl=21600, show_spinner=False)
+@st.cache_data(ttl=3600, show_spinner=False)
 def cached_summary_table(
     asset_class: str,
     universe_key: str,
-    ltcg_tax_rate: float,
     min_samples: int,
     ref_date_iso: str,
     _assets_map: dict[str, str],
     _prices_map: dict[str, pd.DataFrame],
-    cache_ver: str = "v8_hsm",
+    cache_ver: str = "v10_pretax",
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
     min_buy_date: str | None = None,
 ) -> pd.DataFrame:
     return build_summary_table(
-        assets_map=_assets_map,
-        prices_map=_prices_map,
-        ltcg_tax_rate=ltcg_tax_rate,
+        _assets_map,
+        _prices_map,
         min_samples=min_samples,
         ref_date=date.fromisoformat(ref_date_iso),
         excluded_sell_windows=excluded_sell_windows,
@@ -251,14 +265,23 @@ def cached_summary_table(
 
 def prepare_snapshot_table(
     snap_df: pd.DataFrame,
-    ltcg_tax_pct: int,
     min_samples: int,
     today: date,
 ) -> pd.DataFrame:
     _cyc_col = "Number of Cycles Tested" if "Number of Cycles Tested" in snap_df.columns else "Cycles Tested (Yrs)"
-    sub = snap_df[(snap_df["Tax Rate"] == ltcg_tax_pct) & (snap_df[_cyc_col] >= min_samples)].copy()
+    if "Tax Rate" in snap_df.columns:
+        sub = snap_df[(snap_df["Tax Rate"] == 0.0) & (snap_df[_cyc_col] >= min_samples)].copy()
+    else:
+        sub = snap_df[snap_df[_cyc_col] >= min_samples].copy()
     if sub.empty:
         return pd.DataFrame()
+    sub = sub.rename(
+        columns={
+            "Avg After-Tax Return (%)": "Avg Return (%)",
+            "Median After-Tax Return (%)": "Median Return (%)",
+            "Modal After-Tax Return (%)": "Modal Return (%)",
+        }
+    )
 
     unique_days = sub["Buy Day (MM-DD)"].dropna().unique()
     date_lookup = {mmdd: compute_next_buy_sell_dates(str(mmdd), ref_date=today) for mmdd in unique_days}
@@ -278,13 +301,20 @@ def prepare_snapshot_table(
 
 
 today = date.today()
-meta_mtime = os.path.getmtime(METADATA_PATH) if os.path.exists(METADATA_PATH) else 0.0
-metadata = load_snapshot_metadata(meta_mtime)
-
 with st.sidebar:
     asset_class = st.radio("Asset Class", ["Crypto", "Stocks", "Mutual Funds"], index=0, horizontal=True)
     excluded_sell_windows = None if asset_class == "Crypto" else EXCLUDED_EQUITY_SELL_WINDOWS
     min_buy_date = None if asset_class == "Crypto" else EQUITY_START_DATE
+
+    _cat_key = (
+        "crypto"
+        if asset_class == "Crypto"
+        else ("mutual_funds" if asset_class == "Mutual Funds" else "stocks")
+    )
+    _cat_meta_path = os.path.join(DATA_DIR, f"metadata_{_cat_key}.json")
+    _meta_file = _cat_meta_path if os.path.exists(_cat_meta_path) else METADATA_PATH
+    meta_mtime = os.path.getmtime(_meta_file) if os.path.exists(_meta_file) else 0.0
+    metadata = load_snapshot_metadata(_cat_key, meta_mtime)
 
     custom_tickers_raw = ""
     if asset_class in ("Stocks", "Mutual Funds"):
@@ -302,8 +332,6 @@ with st.sidebar:
 
     st.divider()
     st.markdown("## Strategy Parameters")
-    ltcg_tax_pct = st.selectbox("IRS LTCG Tax Bracket", options=[0, 15, 20], index=1, format_func=lambda x: f"{x}%")
-    ltcg_tax_rate = ltcg_tax_pct / 100.0
 
     if asset_class == "Crypto":
         if os.path.exists(CRYPTO_PARQUET):
@@ -334,9 +362,9 @@ with st.sidebar:
         "Next Buy Date",
         "Next Sell Date",
         "Composite Score",
-        "Avg After-Tax Return (%)",
-        "Median After-Tax Return (%)",
-        "Modal After-Tax Return (%)",
+        "Avg Return (%)",
+        "Median Return (%)",
+        "Modal Return (%)",
         "Win Rate (%)",
         "Number of Cycles Tested",
         "Avg Hold (Days)",
@@ -367,22 +395,25 @@ use_snapshot = os.path.exists(snapshot_path)
 snap_raw = pd.DataFrame()
 if use_snapshot:
     snap_raw = load_parquet_snapshot(snapshot_path, os.path.getmtime(snapshot_path))
-    if snap_raw.empty or "Modal After-Tax Return (%)" not in snap_raw.columns:
+    if snap_raw.empty or (
+        "Modal Return (%)" not in snap_raw.columns
+        and "Modal After-Tax Return (%)" not in snap_raw.columns
+    ):
         use_snapshot = False
         if not snap_raw.empty:
             st.info(
-                "Precomputed snapshot uses the legacy weighted format; computing Half-Sample Mode live until the nightly snapshot refreshes."
+                "Precomputed snapshot uses a legacy schema; computing pre-tax LTCG returns live until the nightly snapshot refreshes."
             )
 
 if use_snapshot:
-    df_all = prepare_snapshot_table(snap_raw, ltcg_tax_pct=ltcg_tax_pct, min_samples=min_samples, today=today)
+    df_all = prepare_snapshot_table(snap_raw, min_samples=min_samples, today=today)
 
     if asset_class == "Crypto":
-        updated_str = metadata.get("crypto_updated_utc", "N/A")
+        updated_str = metadata.get("updated_utc") or metadata.get("crypto_updated_utc", "N/A")
         caption_text = (
             f"Precomputed nightly snapshot \u00b7 Updated: {updated_str} \u00b7 "
-            f"CoinMetrics Community API crypto assets \u00b7 Minimum-hold IRS LTCG (+1 year + 1 day) \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()}"
+            f"CoinMetrics Community API crypto assets \u00b7 Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) \u00b7 "
+            f"Reference date: {today.isoformat()}"
         )
     else:
         custom_syms = [
@@ -400,7 +431,6 @@ if use_snapshot:
                 df_extra = build_summary_table(
                     assets_map=extra_map,
                     prices_map=extra_prices,
-                    ltcg_tax_rate=ltcg_tax_rate,
                     min_samples=min_samples,
                     ref_date=today,
                     excluded_sell_windows=excluded_sell_windows,
@@ -412,15 +442,15 @@ if use_snapshot:
                     df_all = df_all.sort_values("Days Until Buy", ascending=True).reset_index(drop=True)
 
         if asset_class == "Mutual Funds":
-            updated_str = metadata.get("mutual_funds_updated_utc", "N/A")
+            updated_str = metadata.get("updated_utc") or metadata.get("mutual_funds_updated_utc", "N/A")
             universe_desc = "SEC + flagship US mutual funds"
         else:
-            updated_str = metadata.get("stocks_updated_utc", "N/A")
-            universe_desc = "US Equities & Major ETFs"
+            updated_str = metadata.get("updated_utc") or metadata.get("stocks_updated_utc", "N/A")
+            universe_desc = "All US Equities & Major ETFs"
         caption_text = (
             f"Precomputed nightly snapshot ({universe_desc}) \u00b7 Updated: {updated_str} \u00b7 "
-            f"Start >= {STOCK_START_DATE} \u00b7 Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()}"
+            f"Start >= {STOCK_START_DATE} \u00b7 Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) \u00b7 "
+            f"Reference date: {today.isoformat()}"
         )
 
     st.caption(caption_text)
@@ -438,8 +468,8 @@ else:
         universe_key = "coinmetrics"
         prices_map = load_prices_with_progress(asset_list)
         caption_text = (
-            f"Live CoinMetrics Community API fetch \u00b7 Minimum-hold IRS LTCG (+1 year + 1 day) \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()}"
+            f"Live CoinMetrics Community API fetch \u00b7 Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) \u00b7 "
+            f"Reference date: {today.isoformat()}"
         )
     elif asset_class == "Mutual Funds":
         assets_map = dict(FLAGSHIP_MUTUAL_FUNDS)
@@ -459,8 +489,8 @@ else:
         src_breakdown = ", ".join(f"{k}: {v}" for k, v in source_counts.items())
         caption_text = (
             f"Live Mutual Fund fetch ({len(asset_list):,d} funds) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
-            f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()} \u00b7 "
+            f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) \u00b7 "
+            f"Reference date: {today.isoformat()} \u00b7 "
             f"Sources ({src_breakdown})"
         )
     else:
@@ -481,8 +511,8 @@ else:
         src_breakdown = ", ".join(f"{k}: {v}" for k, v in source_counts.items())
         caption_text = (
             f"Live Stock fetch ({len(asset_list):,d} tickers) \u00b7 Start >= {STOCK_START_DATE} \u00b7 "
-            f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Exact IRS leap-year LTCG rule \u00b7 "
-            f"Tax rate: {ltcg_tax_pct}% \u00b7 Reference date: {today.isoformat()} \u00b7 "
+            f"Excludes sales 1997-07-29 to 1997-12-31 \u00b7 Pre-Tax LTCG (> 1 year, exact IRS leap-year rule) \u00b7 "
+            f"Reference date: {today.isoformat()} \u00b7 "
             f"Sources ({src_breakdown})"
         )
 
@@ -491,12 +521,11 @@ else:
         df_all = cached_summary_table(
             asset_class=asset_class,
             universe_key=universe_key,
-            ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
             ref_date_iso=today.isoformat(),
             _assets_map=assets_map,
             _prices_map=prices_map,
-            cache_ver="v9_parquet",
+            cache_ver="v10_pretax",
             excluded_sell_windows=excluded_sell_windows,
             min_buy_date=min_buy_date,
         )
@@ -509,20 +538,23 @@ df_all = df_all.rename(
     columns={
         "Asset": "Ticker",
         "Cycles Tested (Yrs)": "Number of Cycles Tested",
+        "Avg After-Tax Return (%)": "Avg Return (%)",
+        "Median After-Tax Return (%)": "Median Return (%)",
+        "Modal After-Tax Return (%)": "Modal Return (%)",
     }
 )
 for _dcol in ("Next Buy Date", "Next Sell Date", "History Start", "History End"):
     if _dcol in df_all.columns:
         df_all[_dcol] = pd.to_datetime(df_all[_dcol], errors="coerce").dt.date
 
-_cat_key = (
-    "crypto"
-    if asset_class == "Crypto"
-    else ("mutual_funds" if asset_class == "Mutual Funds" else "stocks")
+_cat_delisted_path = os.path.join(DATA_DIR, f"delisted_{_cat_key}.json")
+_delisted_file = (
+    _cat_delisted_path
+    if os.path.exists(_cat_delisted_path)
+    else os.path.join(DATA_DIR, "delisted_stale_assets.json")
 )
-_delisted_mtime = os.path.getmtime(DELISTED_JSON) if os.path.exists(DELISTED_JSON) else 0.0
-_delisted_data = load_delisted_stale_assets(_delisted_mtime)
-_stale_records = list(_delisted_data.get(_cat_key, []))
+_delisted_mtime = os.path.getmtime(_delisted_file) if os.path.exists(_delisted_file) else 0.0
+_stale_records = load_delisted_stale_assets(_cat_key, _delisted_mtime)
 
 if "History End" in df_all.columns and not df_all.empty:
     _days_stale = df_all["History End"].apply(
@@ -568,7 +600,7 @@ if _stale_records:
 else:
     stale_df = pd.DataFrame(columns=["Ticker", "Name", "History Start", "History End", "Days Stale"])
 
-_M = np.maximum(0.0, df_all["Modal After-Tax Return (%)"].to_numpy(dtype=float))
+_M = np.maximum(0.0, df_all["Modal Return (%)"].to_numpy(dtype=float))
 _W = np.clip(df_all["Win Rate (%)"].to_numpy(dtype=float) / 100.0, 0.0, 1.0)
 _N = np.maximum(1.0, df_all["Number of Cycles Tested"].to_numpy(dtype=float))
 df_all["Composite Score"] = np.round(
@@ -577,16 +609,16 @@ df_all["Composite Score"] = np.round(
 )
 
 df_all = df_all[
-    (df_all["Avg After-Tax Return (%)"] >= 0.0)
-    & (df_all["Median After-Tax Return (%)"] >= 0.0)
-    & (df_all["Modal After-Tax Return (%)"] >= 0.0)
+    (df_all["Avg Return (%)"] >= 0.0)
+    & (df_all["Median Return (%)"] >= 0.0)
+    & (df_all["Modal Return (%)"] >= 0.0)
 ].copy()
 if df_all.empty:
-    st.warning("No assets have non-negative mean, median, and modal after-tax returns under the selected filters.")
+    st.warning("No assets have non-negative mean, median, and modal returns under the selected filters.")
     st.stop()
 
 soonest = df_all.sort_values("Days Until Buy", ascending=True).iloc[0]
-top_ret = df_all.sort_values("Avg After-Tax Return (%)", ascending=False).iloc[0]
+top_ret = df_all.sort_values("Avg Return (%)", ascending=False).iloc[0]
 
 k1, k2, k3, k4 = st.columns(4)
 k1.metric("Eligible Assets Analyzed", f"{len(df_all):,d}")
@@ -596,8 +628,8 @@ soonest_buy_str = (
     else str(soonest["Next Buy Date"])
 )
 k2.metric("Soonest Optimal Buy", f"{soonest['Ticker']} ({soonest_buy_str})", f"In {int(soonest['Days Until Buy'])} days")
-k3.metric("Highest Avg After-Tax Return", f"{top_ret['Ticker']} ({fmt_pct(top_ret['Avg After-Tax Return (%)'])})", f"Buy {top_ret['Buy Day (MM-DD)']}")
-k4.metric("Median Avg Return (All)", fmt_pct(df_all["Avg After-Tax Return (%)"].median()))
+k3.metric("Highest Avg Return", f"{top_ret['Ticker']} ({fmt_pct(top_ret['Avg Return (%)'])})", f"Buy {top_ret['Buy Day (MM-DD)']}")
+k4.metric("Median Avg Return (All)", fmt_pct(df_all["Avg Return (%)"].median()))
 
 search_placeholder = (
     "e.g. BTC, Solana, ETH, DOGE..."
@@ -618,10 +650,10 @@ with st.expander("Min / Max Column Range Filters (Dates & Numbers)", expanded=Fa
     sell_dt_range = f3.date_input("Next Sell Date Range", value=(min_sell_dt, max_sell_dt), min_value=min_sell_dt, max_value=max_sell_dt)
 
     f4, f5, f6 = st.columns(3)
-    max_ret = float(df_all["Avg After-Tax Return (%)"].max())
+    max_ret = float(df_all["Avg Return (%)"].max())
     hi_ret = max(1.0, float(np.ceil(max_ret)))
     avg_ret_range = f4.slider(
-        "Avg After-Tax Return (%)",
+        "Avg Return (%)",
         min_value=0.0,
         max_value=hi_ret,
         value=(0.0, hi_ret),
@@ -636,7 +668,7 @@ if search_q:
 
 filtered = filtered[
     (filtered["Days Until Buy"] >= days_range[0]) & (filtered["Days Until Buy"] <= days_range[1])
-    & (filtered["Avg After-Tax Return (%)"] >= avg_ret_range[0]) & (filtered["Avg After-Tax Return (%)"] <= avg_ret_range[1])
+    & (filtered["Avg Return (%)"] >= avg_ret_range[0]) & (filtered["Avg Return (%)"] <= avg_ret_range[1])
     & (filtered["Win Rate (%)"] >= win_range[0]) & (filtered["Win Rate (%)"] <= win_range[1])
     & (filtered["Number of Cycles Tested"] >= cyc_range[0]) & (filtered["Number of Cycles Tested"] <= cyc_range[1])
 ]
@@ -656,9 +688,9 @@ column_order = [
     "Next Buy Date",
     "Days Until Buy",
     "Next Sell Date",
-    "Avg After-Tax Return (%)",
-    "Median After-Tax Return (%)",
-    "Modal After-Tax Return (%)",
+    "Avg Return (%)",
+    "Median Return (%)",
+    "Modal Return (%)",
     "Win Rate (%)",
     "Composite Score",
     "Number of Cycles Tested",
@@ -676,9 +708,9 @@ _fmt_score = lambda v: fmt_num(v, 2)
 
 styled_df = display_df.style.format(
     {
-        "Avg After-Tax Return (%)": fmt_pct,
-        "Median After-Tax Return (%)": fmt_pct,
-        "Modal After-Tax Return (%)": fmt_pct,
+        "Avg Return (%)": fmt_pct,
+        "Median Return (%)": fmt_pct,
+        "Modal Return (%)": fmt_pct,
         "Win Rate (%)": fmt_pct,
         "Composite Score": _fmt_score,
         "Avg Hold (Days)": _fmt_hold,
@@ -692,9 +724,9 @@ _w = {
     "Next Buy Date": _autofit_col_width("Next Buy Date", pd.Series(["12/31/2026"])),
     "Days Until Buy": _autofit_col_width("Days Until Buy", display_df["Days Until Buy"].astype(str) if "Days Until Buy" in display_df else None),
     "Next Sell Date": _autofit_col_width("Next Sell Date", pd.Series(["12/31/2027"])),
-    "Avg After-Tax Return (%)": _autofit_col_width("Avg After-Tax Return (%)", display_df["Avg After-Tax Return (%)"].map(fmt_pct) if "Avg After-Tax Return (%)" in display_df else None),
-    "Median After-Tax Return (%)": _autofit_col_width("Median After-Tax Return (%)", display_df["Median After-Tax Return (%)"].map(fmt_pct) if "Median After-Tax Return (%)" in display_df else None),
-    "Modal After-Tax Return (%)": _autofit_col_width("Modal After-Tax Return (%)", display_df["Modal After-Tax Return (%)"].map(fmt_pct) if "Modal After-Tax Return (%)" in display_df else None),
+    "Avg Return (%)": _autofit_col_width("Avg Return (%)", display_df["Avg Return (%)"].map(fmt_pct) if "Avg Return (%)" in display_df else None),
+    "Median Return (%)": _autofit_col_width("Median Return (%)", display_df["Median Return (%)"].map(fmt_pct) if "Median Return (%)" in display_df else None),
+    "Modal Return (%)": _autofit_col_width("Modal Return (%)", display_df["Modal Return (%)"].map(fmt_pct) if "Modal Return (%)" in display_df else None),
     "Win Rate (%)": _autofit_col_width("Win Rate (%)", display_df["Win Rate (%)"].map(fmt_pct) if "Win Rate (%)" in display_df else None),
     "Composite Score": _autofit_col_width("Composite Score", display_df["Composite Score"].map(_fmt_score) if "Composite Score" in display_df else None),
     "Number of Cycles Tested": _autofit_col_width("Number of Cycles Tested", display_df["Number of Cycles Tested"].astype(str) if "Number of Cycles Tested" in display_df else None),
@@ -716,17 +748,17 @@ st.dataframe(
         "Next Buy Date": st.column_config.DateColumn("Next Buy Date", format="MM/DD/YYYY", width=_w["Next Buy Date"]),
         "Days Until Buy": st.column_config.NumberColumn("Days Until Buy", format="%d", width=_w["Days Until Buy"]),
         "Next Sell Date": st.column_config.DateColumn("Next Sell Date", format="MM/DD/YYYY", width=_w["Next Sell Date"]),
-        "Avg After-Tax Return (%)": st.column_config.NumberColumn("Avg After-Tax Return (%)", width=_w["Avg After-Tax Return (%)"]),
-        "Median After-Tax Return (%)": st.column_config.NumberColumn("Median After-Tax Return (%)", width=_w["Median After-Tax Return (%)"]),
-        "Modal After-Tax Return (%)": st.column_config.NumberColumn(
-            "Modal After-Tax Return (%)",
-            help="Half-Sample Mode (HSM) of historical after-tax returns for this optimal buy day",
-            width=_w["Modal After-Tax Return (%)"],
+        "Avg Return (%)": st.column_config.NumberColumn("Avg Return (%)", width=_w["Avg Return (%)"]),
+        "Median Return (%)": st.column_config.NumberColumn("Median Return (%)", width=_w["Median Return (%)"]),
+        "Modal Return (%)": st.column_config.NumberColumn(
+            "Modal Return (%)",
+            help="Half-Sample Mode (HSM) of historical pre-tax returns for this optimal buy day",
+            width=_w["Modal Return (%)"],
         ),
         "Win Rate (%)": st.column_config.NumberColumn("Win Rate (%)", width=_w["Win Rate (%)"]),
         "Composite Score": st.column_config.NumberColumn(
             "Composite Score",
-            help="Credibility-weighted log modal after-tax return score: 100 * ln(1 + M/100) * ((N*W + 2)/(N + 4)) * sqrt(N/(N + 10))",
+            help="Credibility-weighted log modal pre-tax return score: 100 * ln(1 + M/100) * ((N*W + 2)/(N + 4)) * sqrt(N/(N + 10))",
             width=_w["Composite Score"],
         ),
         "Number of Cycles Tested": st.column_config.NumberColumn("Number of Cycles Tested", format="%d", width=_w["Number of Cycles Tested"]),
@@ -788,7 +820,6 @@ if not filtered.empty:
     if df_sel is not None and not df_sel.empty:
         best_row, all_days_df = analyze_ltcg_by_day(
             df_sel,
-            ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
             excluded_sell_windows=excluded_sell_windows,
             min_buy_date=min_buy_date,
@@ -798,19 +829,19 @@ if not filtered.empty:
             fig = go.Figure(
                 go.Bar(
                     x=all_days_df["buy_day"],
-                    y=all_days_df["avg_after_tax_return_pct"],
+                    y=all_days_df["avg_return_pct"],
                     marker_color=colors,
-                    hovertemplate="Buy %{x} -> Avg After-Tax Return: %{y:.2f}%<extra></extra>",
+                    hovertemplate="Buy %{x} -> Avg Return: %{y:.2f}%<extra></extra>",
                 )
             )
             fig.update_layout(
-                title=f"{selected_asset} \u2014 Avg After-Tax LTCG Return by Buy Day (Best: {best_row['buy_day']} -> {fmt_pct(best_row['avg_after_tax_return_pct'])})",
+                title=f"{selected_asset} \u2014 Pre-Tax LTCG Return by Buy Day (Best: {best_row['buy_day']} -> {fmt_pct(best_row['avg_return_pct'])})",
                 height=380,
                 paper_bgcolor="#131822",
                 plot_bgcolor="#0E131D",
                 font=dict(color="#E8ECF2"),
                 xaxis=dict(title="Buy Day (MM-DD)", gridcolor="#1E2534"),
-                yaxis=dict(title="Avg After-Tax Return (%)", ticksuffix="%", gridcolor="#1E2534", side="right"),
+                yaxis=dict(title="Avg Return (%)", ticksuffix="%", gridcolor="#1E2534", side="right"),
                 margin=dict(l=16, r=64, t=52, b=40),
             )
             st.plotly_chart(fig, use_container_width=True, config={"displaylogo": False})

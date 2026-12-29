@@ -378,6 +378,7 @@ def fetch_all_stock_prices(
     batch_size: int | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
     start_date: str | None = None,
+    allow_fallback: bool = True,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
     """Fetch daily stock histories (>= 1978-01-01) using yfinance batches + Stooq/Yahoo v8 fallbacks.
 
@@ -410,7 +411,7 @@ def fetch_all_stock_prices(
 
     # Pass 2: Multi-API fallback (Stooq -> Yahoo v8) only for smaller universes or heavy throttling
     missing = [t for t in tickers if t not in all_prices]
-    if missing and (len(tickers) <= 600 or len(all_prices) < 0.6 * len(tickers)):
+    if allow_fallback and missing and (len(tickers) <= 600 or len(all_prices) < 0.6 * len(tickers)):
         fallback_targets = missing[:150]
         if progress_cb:
             elapsed = time.monotonic() - t0
@@ -492,6 +493,7 @@ def fetch_all_mutual_fund_prices(
     batch_size: int | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
     start_date: str | None = None,
+    allow_fallback: bool = False,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, int]]:
     """Fetch daily mutual fund histories (>= start_date or 1942-01-01) via fetch_all_stock_prices."""
     return fetch_all_stock_prices(
@@ -499,4 +501,5 @@ def fetch_all_mutual_fund_prices(
         batch_size=batch_size,
         progress_cb=progress_cb,
         start_date=start_date,
+        allow_fallback=allow_fallback,
     )

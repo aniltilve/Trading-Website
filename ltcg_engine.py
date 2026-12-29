@@ -263,7 +263,6 @@ def _doy_and_leap(dates_d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarr
 
 def analyze_ltcg_by_day(
     df: pd.DataFrame,
-    ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
     excluded_sell_windows: tuple[tuple[str, str], ...] | None = None,
@@ -367,7 +366,6 @@ def analyze_ltcg_by_day(
     hold_days = hold_days[valid_hold]
 
     gross_ret = (sell_prices - buy_prices) / buy_prices
-    after_tax_ret = np.where(gross_ret > 0.0, gross_ret * (1.0 - ltcg_tax_rate), gross_ret)
 
     # Canonical non-leap day code 0..364 for cal_d
     buy_code = np.where(cal_leap & (cal_doy > 59), cal_doy - 1, cal_doy)
@@ -391,7 +389,7 @@ def analyze_ltcg_by_day(
     old_to_new[valid_grp_mask] = np.arange(num_g, dtype=np.int32)
     g_idx = old_to_new[inv_idx[row_valid]]
 
-    v_rets = after_tax_ret[row_valid]
+    v_rets = gross_ret[row_valid]
     v_holds = hold_days[row_valid]
     v_years = cal_y[row_valid].astype(np.float64)
     v_wins = (v_rets > 0.0).astype(np.float64)
@@ -430,9 +428,9 @@ def analyze_ltcg_by_day(
         {
             "buy_day": buy_days_str,
             "sell_day": sell_days_str,
-            "avg_after_tax_return_pct": np.round(avg_rets * 100.0, 2),
-            "modal_after_tax_return_pct": np.round(modal_rets * 100.0, 2),
-            "median_after_tax_return_pct": np.round(med_rets * 100.0, 2),
+            "avg_return_pct": np.round(avg_rets * 100.0, 2),
+            "modal_return_pct": np.round(modal_rets * 100.0, 2),
+            "median_return_pct": np.round(med_rets * 100.0, 2),
             "win_rate_pct": np.round(win_rates, 1),
             "min_holding_days": min_holds.astype(int),
             "max_holding_days": max_holds.astype(int),
@@ -483,7 +481,6 @@ def partition_active_and_stale(
 def build_summary_table(
     assets_map: dict[str, str],
     prices_map: dict[str, pd.DataFrame],
-    ltcg_tax_rate: float = 0.15,
     min_samples: int = 3,
     ref_date: date | None = None,
     valid_windows: tuple[tuple[str, str | None], ...] | None = None,
@@ -508,7 +505,6 @@ def build_summary_table(
             continue
         best, _ = analyze_ltcg_by_day(
             df,
-            ltcg_tax_rate=ltcg_tax_rate,
             min_samples=min_samples,
             valid_windows=valid_windows,
             excluded_sell_windows=excluded_sell_windows,
@@ -527,9 +523,9 @@ def build_summary_table(
                 "Next Sell Date": next_sell,
                 "Buy Day (MM-DD)": best["buy_day"],
                 "Sell Day (MM-DD)": best["sell_day"],
-                "Avg After-Tax Return (%)": best["avg_after_tax_return_pct"],
-                "Modal After-Tax Return (%)": best["modal_after_tax_return_pct"],
-                "Median After-Tax Return (%)": best["median_after_tax_return_pct"],
+                "Avg Return (%)": best["avg_return_pct"],
+                "Modal Return (%)": best["modal_return_pct"],
+                "Median Return (%)": best["median_return_pct"],
                 "Win Rate (%)": best["win_rate_pct"],
                 "Cycles Tested (Yrs)": best["sample_years"],
                 "Avg Hold (Days)": best["avg_holding_days"],
