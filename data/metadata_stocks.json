@@ -1,11 +1,11 @@
 {
   "category": "stocks",
-  "updated_utc": "2026-12-29 02:33 UTC",
+  "updated_utc": "2026-12-29 09:41 UTC",
   "active_assets": 4816,
   "stale_assets": 1,
   "stale_days_threshold": 30,
   "min_samples": 2,
-  "mode_method": "half_sample_mode",
+  "score_basis": "median_only",
   "return_basis": "pre_tax",
   "equity_start_date": "1942-01-01",
   "excluded_equity_sell_windows": [
