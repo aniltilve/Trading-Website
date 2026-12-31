@@ -1,5 +1,5 @@
 {
-  "updated_utc": "2026-12-30 09:17 UTC",
+  "updated_utc": "2026-12-31 09:20 UTC",
   "stale_days_threshold": 30,
   "count": 5,
   "assets": [
@@ -8,35 +8,35 @@
       "name": "FLPXX (Mutual Fund)",
       "history_start": "2023-04-18",
       "history_end": "2026-11-02",
-      "days_stale": 58
+      "days_stale": 59
     },
     {
       "ticker": "FTRXX",
       "name": "FTRXX (Mutual Fund)",
       "history_start": "2023-10-26",
       "history_end": "2023-10-26",
-      "days_stale": 1161
+      "days_stale": 1162
     },
     {
       "ticker": "STWXX",
       "name": "STWXX (Mutual Fund)",
       "history_start": "2011-06-16",
       "history_end": "2011-06-16",
-      "days_stale": 5676
+      "days_stale": 5677
     },
     {
       "ticker": "SVBXX",
       "name": "SVBXX (Mutual Fund)",
       "history_start": "2016-12-30",
       "history_end": "2016-12-30",
-      "days_stale": 3652
+      "days_stale": 3653
     },
     {
       "ticker": "VCIXX",
       "name": "VCIXX (Mutual Fund)",
       "history_start": "2022-07-21",
       "history_end": "2022-07-21",
-      "days_stale": 1623
+      "days_stale": 1624
     }
   ]
 }
