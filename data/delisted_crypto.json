@@ -1,5 +1,5 @@
 {
-  "updated_utc": "2026-12-30 08:46 UTC",
+  "updated_utc": "2026-12-31 08:43 UTC",
   "stale_days_threshold": 30,
   "count": 94,
   "assets": [
@@ -8,658 +8,658 @@
       "name": "Aion on Ethereum",
       "history_start": "2017-12-22",
       "history_end": "2023-03-03",
-      "days_stale": 1398
+      "days_stale": 1399
     },
     {
       "ticker": "AKRO",
       "name": "Kaon (Old)",
       "history_start": "2020-08-20",
       "history_end": "2025-05-13",
-      "days_stale": 596
+      "days_stale": 597
     },
     {
       "ticker": "ALPACA",
       "name": "Alpaca Finance",
       "history_start": "2021-04-03",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "AMPL",
       "name": "Ampleforth",
       "history_start": "2020-07-23",
       "history_end": "2026-03-25",
-      "days_stale": 280
+      "days_stale": 281
     },
     {
       "ticker": "ANC",
       "name": "Anchor Protocol",
       "history_start": "2021-03-18",
       "history_end": "2025-06-25",
-      "days_stale": 553
+      "days_stale": 554
     },
     {
       "ticker": "ANT",
       "name": "Aragon",
       "history_start": "2017-08-29",
       "history_end": "2024-11-07",
-      "days_stale": 783
+      "days_stale": 784
     },
     {
       "ticker": "ARV",
       "name": "Ariva",
       "history_start": "2021-10-08",
       "history_end": "2025-12-08",
-      "days_stale": 387
+      "days_stale": 388
     },
     {
       "ticker": "BCD",
       "name": "Bitcoin Diamond",
       "history_start": "2017-11-25",
       "history_end": "2025-07-13",
-      "days_stale": 535
+      "days_stale": 536
     },
     {
       "ticker": "BIT",
       "name": "BitDAO",
       "history_start": "2022-06-22",
       "history_end": "2025-07-01",
-      "days_stale": 547
+      "days_stale": 548
     },
     {
       "ticker": "BOND",
       "name": "BarnBridge",
       "history_start": "2021-01-14",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "BTG",
       "name": "Bitcoin Gold",
       "history_start": "2017-10-25",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "BTM",
       "name": "BytomDAO",
       "history_start": "2017-10-02",
       "history_end": "2025-06-18",
-      "days_stale": 560
+      "days_stale": 561
     },
     {
       "ticker": "BTM_ETH",
       "name": "Bytom on Ethereum",
       "history_start": "2017-10-02",
       "history_end": "2025-06-25",
-      "days_stale": 553
+      "days_stale": 554
     },
     {
       "ticker": "CHESS",
       "name": "Tranchess",
       "history_start": "2021-08-25",
       "history_end": "2026-04-16",
-      "days_stale": 258
+      "days_stale": 259
     },
     {
       "ticker": "CLV",
       "name": "CLV",
       "history_start": "2021-07-16",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "CONV",
       "name": "Convergence",
       "history_start": "2021-03-25",
       "history_end": "2025-08-07",
-      "days_stale": 510
+      "days_stale": 511
     },
     {
       "ticker": "CQT",
       "name": "Covalent",
       "history_start": "2022-06-22",
       "history_end": "2025-07-01",
-      "days_stale": 547
+      "days_stale": 548
     },
     {
       "ticker": "CREAM",
       "name": "Cream Finance",
       "history_start": "2020-09-17",
       "history_end": "2025-10-22",
-      "days_stale": 434
+      "days_stale": 435
     },
     {
       "ticker": "CRPT",
       "name": "Crypterium",
       "history_start": "2018-03-27",
       "history_end": "2024-09-18",
-      "days_stale": 833
+      "days_stale": 834
     },
     {
       "ticker": "CUDOS",
       "name": "CUDOS",
       "history_start": "2021-01-14",
       "history_end": "2024-11-07",
-      "days_stale": 783
+      "days_stale": 784
     },
     {
       "ticker": "CVP",
       "name": "PowerPool",
       "history_start": "2020-11-16",
       "history_end": "2025-06-25",
-      "days_stale": 553
+      "days_stale": 554
     },
     {
       "ticker": "DYP",
       "name": "Dypius (Old)",
       "history_start": "2021-03-03",
       "history_end": "2025-01-23",
-      "days_stale": 706
+      "days_stale": 707
     },
     {
       "ticker": "EOS",
       "name": "EOS",
       "history_start": "2018-06-09",
       "history_end": "2026-07-13",
-      "days_stale": 170
+      "days_stale": 171
     },
     {
       "ticker": "ERN",
       "name": "Ethernity Chain",
       "history_start": "2021-03-11",
       "history_end": "2025-10-22",
-      "days_stale": 434
+      "days_stale": 435
     },
     {
       "ticker": "EURT",
       "name": "Tether EURt",
       "history_start": "2021-07-29",
       "history_end": "2026-03-03",
-      "days_stale": 302
+      "days_stale": 303
     },
     {
       "ticker": "FITFI",
       "name": "Step App",
       "history_start": "2022-04-26",
       "history_end": "2026-10-07",
-      "days_stale": 84
+      "days_stale": 85
     },
     {
       "ticker": "FRONT",
       "name": "Frontier",
       "history_start": "2020-09-18",
       "history_end": "2024-09-18",
-      "days_stale": 833
+      "days_stale": 834
     },
     {
       "ticker": "FX",
       "name": "Function X",
       "history_start": "2019-06-22",
       "history_end": "2025-11-02",
-      "days_stale": 423
+      "days_stale": 424
     },
     {
       "ticker": "GAL",
       "name": "Galxe",
       "history_start": "2022-06-22",
       "history_end": "2025-11-12",
-      "days_stale": 413
+      "days_stale": 414
     },
     {
       "ticker": "GARI",
       "name": "Gari Network",
       "history_start": "2022-01-18",
       "history_end": "2026-06-15",
-      "days_stale": 198
+      "days_stale": 199
     },
     {
       "ticker": "GO",
       "name": "GoChain",
       "history_start": "2019-06-22",
       "history_end": "2026-03-25",
-      "days_stale": 280
+      "days_stale": 281
     },
     {
       "ticker": "HIFI",
       "name": "Hifi Finance",
       "history_start": "2022-12-29",
       "history_end": "2026-07-13",
-      "days_stale": 170
+      "days_stale": 171
     },
     {
       "ticker": "HUSD",
       "name": "HUSD",
       "history_start": "2019-07-18",
       "history_end": "2022-11-17",
-      "days_stale": 1504
+      "days_stale": 1505
     },
     {
       "ticker": "KAI",
       "name": "KardiaChain",
       "history_start": "2020-04-17",
       "history_end": "2025-08-07",
-      "days_stale": 510
+      "days_stale": 511
     },
     {
       "ticker": "KEY",
       "name": "SelfKey",
       "history_start": "2019-06-22",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "KIN",
       "name": "Kin",
       "history_start": "2018-04-12",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "KLAY",
       "name": "Klaytn",
       "history_start": "2020-03-03",
       "history_end": "2024-12-12",
-      "days_stale": 748
+      "days_stale": 749
     },
     {
       "ticker": "KMD",
       "name": "Komodo",
       "history_start": "2019-06-22",
       "history_end": "2026-04-16",
-      "days_stale": 258
+      "days_stale": 259
     },
     {
       "ticker": "KP3R",
       "name": "Keep3rV1",
       "history_start": "2020-10-30",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "LOKA",
       "name": "League of Kingdoms Arena",
       "history_start": "2022-05-11",
       "history_end": "2026-01-14",
-      "days_stale": 350
+      "days_stale": 351
     },
     {
       "ticker": "LOOM",
       "name": "Loom Network",
       "history_start": "2018-05-03",
       "history_end": "2025-12-08",
-      "days_stale": 387
+      "days_stale": 388
     },
     {
       "ticker": "LTO",
       "name": "LTO Network",
       "history_start": "2020-02-08",
       "history_end": "2026-01-14",
-      "days_stale": 350
+      "days_stale": 351
     },
     {
       "ticker": "MAID",
       "name": "MaidSafeCoin",
       "history_start": "2014-07-10",
       "history_end": "2025-01-23",
-      "days_stale": 706
+      "days_stale": 707
     },
     {
       "ticker": "MATIC",
       "name": "Polygon",
       "history_start": "2019-06-22",
       "history_end": "2025-10-22",
-      "days_stale": 434
+      "days_stale": 435
     },
     {
       "ticker": "MATIC_ETH",
       "name": "Matic on Ethereum",
       "history_start": "2019-04-27",
       "history_end": "2025-10-22",
-      "days_stale": 434
+      "days_stale": 435
     },
     {
       "ticker": "MBOX",
       "name": "MOBOX",
       "history_start": "2021-08-19",
       "history_end": "2026-10-07",
-      "days_stale": 84
+      "days_stale": 85
     },
     {
       "ticker": "MC",
       "name": "Merit Circle",
       "history_start": "2021-11-18",
       "history_end": "2025-09-16",
-      "days_stale": 470
+      "days_stale": 471
     },
     {
       "ticker": "MFT",
       "name": "Hifi Finance (Old)",
       "history_start": "2019-06-22",
       "history_end": "2023-02-28",
-      "days_stale": 1401
+      "days_stale": 1402
     },
     {
       "ticker": "MITH",
       "name": "Mithril",
       "history_start": "2018-04-19",
       "history_end": "2026-04-16",
-      "days_stale": 258
+      "days_stale": 259
     },
     {
       "ticker": "MKR",
       "name": "Maker",
       "history_start": "2017-12-26",
       "history_end": "2026-03-25",
-      "days_stale": 280
+      "days_stale": 281
     },
     {
       "ticker": "MNGO",
       "name": "Mango",
       "history_start": "2023-08-17",
       "history_end": "2026-08-18",
-      "days_stale": 134
+      "days_stale": 135
     },
     {
       "ticker": "MTA",
       "name": "mStable Governance Token: Meta (MTA)",
       "history_start": "2020-07-27",
       "history_end": "2025-07-13",
-      "days_stale": 535
+      "days_stale": 536
     },
     {
       "ticker": "NAS",
       "name": "Nebulas",
       "history_start": "2017-12-26",
       "history_end": "2024-12-12",
-      "days_stale": 748
+      "days_stale": 749
     },
     {
       "ticker": "NAS_ETH",
       "name": "Nebulas on Ethereum",
       "history_start": "2017-12-26",
       "history_end": "2024-12-12",
-      "days_stale": 748
+      "days_stale": 749
     },
     {
       "ticker": "NULS",
       "name": "NULS",
       "history_start": "2018-07-11",
       "history_end": "2025-12-08",
-      "days_stale": 387
+      "days_stale": 388
     },
     {
       "ticker": "OAX",
       "name": "OAX",
       "history_start": "2017-06-23",
       "history_end": "2025-12-08",
-      "days_stale": 387
+      "days_stale": 388
     },
     {
       "ticker": "OM",
       "name": "MANTRA (Old)",
       "history_start": "2020-08-19",
       "history_end": "2026-03-31",
-      "days_stale": 274
+      "days_stale": 275
     },
     {
       "ticker": "OOKI",
       "name": "Ooki Protocol",
       "history_start": "2022-04-12",
       "history_end": "2025-08-07",
-      "days_stale": 510
+      "days_stale": 511
     },
     {
       "ticker": "ORN",
       "name": "Orion",
       "history_start": "2020-09-10",
       "history_end": "2025-06-01",
-      "days_stale": 577
+      "days_stale": 578
     },
     {
       "ticker": "PAY",
       "name": "TenX",
       "history_start": "2017-10-03",
       "history_end": "2025-06-25",
-      "days_stale": 553
+      "days_stale": 554
     },
     {
       "ticker": "POLC",
       "name": "Polkacity",
       "history_start": "2023-03-01",
       "history_end": "2026-06-15",
-      "days_stale": 198
+      "days_stale": 199
     },
     {
       "ticker": "PPT",
       "name": "Populous",
       "history_start": "2017-09-20",
       "history_end": "2022-09-12",
-      "days_stale": 1570
+      "days_stale": 1571
     },
     {
       "ticker": "PRQ",
       "name": "PARSIQ",
       "history_start": "2020-08-21",
       "history_end": "2025-06-25",
-      "days_stale": 553
+      "days_stale": 554
     },
     {
       "ticker": "QASH",
       "name": "QASH",
       "history_start": "2017-11-06",
       "history_end": "2024-12-12",
-      "days_stale": 748
+      "days_stale": 749
     },
     {
       "ticker": "QRDO",
       "name": "Qredo",
       "history_start": "2021-08-31",
       "history_end": "2024-11-07",
-      "days_stale": 783
+      "days_stale": 784
     },
     {
       "ticker": "QSP",
       "name": "Quantstamp",
       "history_start": "2017-11-22",
       "history_end": "2024-09-02",
-      "days_stale": 849
+      "days_stale": 850
     },
     {
       "ticker": "RBN",
       "name": "Ribbon Finance",
       "history_start": "2021-10-09",
       "history_end": "2025-07-13",
-      "days_stale": 535
+      "days_stale": 536
     },
     {
       "ticker": "REP",
       "name": "Augur",
       "history_start": "2016-10-04",
       "history_end": "2026-10-07",
-      "days_stale": 84
+      "days_stale": 85
     },
     {
       "ticker": "REVV",
       "name": "REVV",
       "history_start": "2021-01-27",
       "history_end": "2025-10-22",
-      "days_stale": 434
+      "days_stale": 435
     },
     {
       "ticker": "REV_ETH",
       "name": "Revain on Ethereum",
       "history_start": "2020-03-26",
       "history_end": "2024-03-27",
-      "days_stale": 1008
+      "days_stale": 1009
     },
     {
       "ticker": "RLY",
       "name": "Rally",
       "history_start": "2021-03-06",
       "history_end": "2026-01-14",
-      "days_stale": 350
+      "days_stale": 351
     },
     {
       "ticker": "ROOK",
       "name": "Rook",
       "history_start": "2020-12-23",
       "history_end": "2026-01-14",
-      "days_stale": 350
+      "days_stale": 351
     },
     {
       "ticker": "SFUND",
       "name": "Seedify.fund",
       "history_start": "2021-09-02",
       "history_end": "2026-07-13",
-      "days_stale": 170
+      "days_stale": 171
     },
     {
       "ticker": "SOS",
       "name": "OpenDAO",
       "history_start": "2022-01-01",
       "history_end": "2025-06-25",
-      "days_stale": 553
+      "days_stale": 554
     },
     {
       "ticker": "STMX",
       "name": "StormX",
       "history_start": "2020-06-12",
       "history_end": "2026-03-25",
-      "days_stale": 280
+      "days_stale": 281
     },
     {
       "ticker": "STPT",
       "name": "STP",
       "history_start": "2019-07-17",
       "history_end": "2025-07-13",
-      "days_stale": 535
+      "days_stale": 536
     },
     {
       "ticker": "STSOL",
       "name": "Lido Staked SOL",
       "history_start": "2021-08-13",
       "history_end": "2024-08-07",
-      "days_stale": 875
+      "days_stale": 876
     },
     {
       "ticker": "SWRV",
       "name": "Swerve",
       "history_start": "2020-09-22",
       "history_end": "2025-03-27",
-      "days_stale": 643
+      "days_stale": 644
     },
     {
       "ticker": "SXP",
       "name": "Solar",
       "history_start": "2020-03-27",
       "history_end": "2026-10-07",
-      "days_stale": 84
+      "days_stale": 85
     },
     {
       "ticker": "SYLO",
       "name": "Sylo",
       "history_start": "2023-03-01",
       "history_end": "2026-03-25",
-      "days_stale": 280
+      "days_stale": 281
     },
     {
       "ticker": "TIME",
       "name": "Chrono.tech",
       "history_start": "2020-10-25",
       "history_end": "2026-05-20",
-      "days_stale": 224
+      "days_stale": 225
     },
     {
       "ticker": "TOKE",
       "name": "Tokemak",
       "history_start": "2021-09-17",
       "history_end": "2026-02-09",
-      "days_stale": 324
+      "days_stale": 325
     },
     {
       "ticker": "TOKE_ETH",
       "name": "Tokemak on Ethereum",
       "history_start": "2021-09-17",
       "history_end": "2026-02-09",
-      "days_stale": 324
+      "days_stale": 325
     },
     {
       "ticker": "TOMO",
       "name": "TomoChain",
       "history_start": "2018-03-15",
       "history_end": "2023-11-30",
-      "days_stale": 1126
+      "days_stale": 1127
     },
     {
       "ticker": "TRIBE",
       "name": "Tribe",
       "history_start": "2021-04-04",
       "history_end": "2026-04-16",
-      "days_stale": 258
+      "days_stale": 259
     },
     {
       "ticker": "TRYB",
       "name": "BiLira",
       "history_start": "2019-12-16",
       "history_end": "2025-01-23",
-      "days_stale": 706
+      "days_stale": 707
     },
     {
       "ticker": "TVK",
       "name": "Virtua",
       "history_start": "2020-12-11",
       "history_end": "2026-01-14",
-      "days_stale": 350
+      "days_stale": 351
     },
     {
       "ticker": "UTK",
       "name": "xMoney (Old)",
       "history_start": "2018-02-08",
       "history_end": "2026-05-20",
-      "days_stale": 224
+      "days_stale": 225
     },
     {
       "ticker": "VGX",
       "name": "VGX Token",
       "history_start": "2022-06-22",
       "history_end": "2026-07-13",
-      "days_stale": 170
+      "days_stale": 171
     },
     {
       "ticker": "VTC",
       "name": "Vertcoin",
       "history_start": "2014-01-29",
       "history_end": "2023-12-10",
-      "days_stale": 1116
+      "days_stale": 1117
     },
     {
       "ticker": "WTC",
       "name": "Waltonchain",
       "history_start": "2017-08-28",
       "history_end": "2024-06-16",
-      "days_stale": 927
+      "days_stale": 928
     },
     {
       "ticker": "XCAD",
       "name": "XCAD Network",
       "history_start": "2023-03-01",
       "history_end": "2026-05-20",
-      "days_stale": 224
+      "days_stale": 225
     },
     {
       "ticker": "XYM",
       "name": "Symbol",
       "history_start": "2021-03-19",
       "history_end": "2025-07-01",
-      "days_stale": 547
+      "days_stale": 548
     },
     {
       "ticker": "ZKS",
       "name": "ZKSpace",
       "history_start": "2021-01-07",
       "history_end": "2024-01-25",
-      "days_stale": 1070
+      "days_stale": 1071
     }
   ]
 }
