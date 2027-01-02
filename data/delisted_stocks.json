@@ -1,5 +1,5 @@
 {
-  "updated_utc": "2027-01-01 09:56 UTC",
+  "updated_utc": "2027-01-02 09:19 UTC",
   "stale_days_threshold": 30,
   "count": 1,
   "assets": [
@@ -8,7 +8,7 @@
       "name": "Sinovac Biotech, Ltd. - Ordinary Shares (Antigua/Barbudo)",
       "history_start": "2026-11-20",
       "history_end": "2026-11-20",
-      "days_stale": 42
+      "days_stale": 43
     }
   ]
 }
